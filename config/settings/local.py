@@ -19,3 +19,9 @@ REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = (
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 
 CORS_ALLOW_ALL_ORIGINS = True
+
+# Manual testing burns through the production phone_login limit in minutes.
+REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
+    **REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"],
+    "phone_login": env("DEV_PHONE_LOGIN_RATE", default="1000/hour"),
+}

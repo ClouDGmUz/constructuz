@@ -179,6 +179,11 @@ LOGGING = {
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", default="INFO")},
     "loggers": {
         "django.db.backends": {"level": "WARNING", "propagate": False, "handlers": ["console"]},
+        # httpx logs every request URL at INFO, and the Telegram API embeds the
+        # bot token in the path (api.telegram.org/bot<TOKEN>/method). At INFO
+        # that writes the token into stdout, log files and any log shipper.
+        "httpx": {"level": "WARNING", "propagate": False, "handlers": ["console"]},
+        "httpcore": {"level": "WARNING", "propagate": False, "handlers": ["console"]},
     },
 }
 
