@@ -19,6 +19,7 @@ from django.db import transaction
 
 from apps.core.phone import InvalidPhoneNumber, normalize_phone, phones_match
 from apps.users.models import PhoneLoginSession, User
+from apps.users.signals import phone_confirmed
 
 from .client import TelegramError, get_bot
 from .keyboards import remove_keyboard, share_contact_keyboard
@@ -139,6 +140,10 @@ def _handle_contact(message: dict) -> None:
 
     user = bind_user(phone=phone, telegram_id=sender_id, message=message)
     session.confirm(user=user, telegram_id=sender_id)
+
+    # Lets other apps react to a freshly proven phone number — the teams app
+    # uses it to turn pending invites into memberships.
+    phone_confirmed.send(sender=User, user=user, telegram_id=sender_id)
     _reply(message, CONFIRMED.format(phone=user.phone), reply_markup=remove_keyboard())
 
 

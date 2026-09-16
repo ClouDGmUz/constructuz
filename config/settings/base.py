@@ -49,6 +49,7 @@ LOCAL_APPS = [
     "apps.core",
     "apps.users",
     "apps.telegram",
+    "apps.teams",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -179,6 +180,14 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SCHEMA_PATH_PREFIX": "/api/v1",
+    # Two different "role" choice sets exist: the full set on Membership and
+    # Invite, and the member-only set the write endpoints accept (leadership
+    # moves through the transfer endpoint, never a role field). Naming the full
+    # one keeps the generated client enums stable.
+    "ENUM_NAME_OVERRIDES": {
+        "TeamRoleEnum": "apps.teams.roles.Role.choices",
+        "AssignableTeamRoleEnum": "apps.teams.roles.ASSIGNABLE_ROLES",
+    },
 }
 
 CORS_ALLOWED_ORIGINS = env("CORS_ALLOWED_ORIGINS")
