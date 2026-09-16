@@ -1,0 +1,30 @@
+[project]
+name = "constructuz"
+version = "0.1.0"
+description = "Django REST API"
+requires-python = ">=3.12"
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = [".venv", "migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "DJ", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["apps", "config"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-ra --strict-markers --cov=apps --cov-report=term-missing"
+testpaths = ["tests", "apps"]
+
+[tool.coverage.run]
+omit = ["*/migrations/*", "*/tests/*", "config/*"]
