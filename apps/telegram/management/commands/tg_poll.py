@@ -10,6 +10,7 @@ import time
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.telegram.client import TelegramError, get_bot
+from apps.telegram.dbinfo import describe_database
 from apps.telegram.handlers import handle_update
 
 
@@ -26,6 +27,9 @@ class Command(BaseCommand):
         except TelegramError as exc:
             raise CommandError(str(exc)) from exc
 
+        # Printed so a bot pointed at a different database than the API is
+        # obvious at a glance rather than looking like an unknown deep link.
+        self.stdout.write(f"database: {describe_database()}")
         self.stdout.write(self.style.SUCCESS(f"Polling as @{me.get('username')} — Ctrl+C to stop"))
         offset = None
         while True:

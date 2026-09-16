@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.telegram.client import TelegramError, get_bot
+from apps.telegram.dbinfo import describe_database
 
 
 class Command(BaseCommand):
@@ -41,6 +42,7 @@ class Command(BaseCommand):
 
             url = f"{base}/api/v1/telegram/webhook/{settings.TELEGRAM_WEBHOOK_SECRET}/"
             bot.set_webhook(url, secret_token=settings.TELEGRAM_WEBHOOK_SECRET)
+            self.stdout.write(f"database: {describe_database()}")
             self.stdout.write(self.style.SUCCESS(f"Webhook set to {url}"))
         except TelegramError as exc:
             raise CommandError(str(exc)) from exc
