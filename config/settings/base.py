@@ -87,7 +87,27 @@ WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
 DATABASES = {"default": env.db("DATABASE_URL")}
-DATABASES["default"]["ATOMIC_REQUESTS"] = True
+
+_db = DATABASES["default"]
+_db["ATOMIC_REQUESTS"] = True
+
+# Django reads these from the per-database dict. A module-level CONN_MAX_AGE is
+# silently ignored, so setting it there would leave connections unpooled.
+_db["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", 60)
+_db["CONN_HEALTH_CHECKS"] = env.bool("CONN_HEALTH_CHECKS", True)
+
+if _db["ENGINE"].endswith("postgresql"):
+    _options = _db.setdefault("OPTIONS", {})
+    # Managed Postgres (Neon, RDS, Supabase) refuses plaintext connections.
+    # `?sslmode=` in DATABASE_URL wins; this is only the fallback.
+    _options.setdefault("sslmode", env("PGSSLMODE", default="require"))
+    _options.setdefault("connect_timeout", env.int("PG_CONNECT_TIMEOUT", 10))
+
+    # Neon's "-pooler" host is PgBouncer in transaction mode: a connection is
+    # handed back to the pool between statements, so a named server-side cursor
+    # cannot survive to be fetched from. Django uses those for .iterator().
+    if "-pooler" in (_db.get("HOST") or ""):
+        _db["DISABLE_SERVER_SIDE_CURSORS"] = True
 
 AUTH_USER_MODEL = "users.User"
 

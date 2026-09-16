@@ -54,6 +54,4 @@ CSRF_COOKIE_SECURE = True
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 X_FRAME_OPTIONS = "DENY"
 
-CONN_MAX_AGE = env.int("CONN_MAX_AGE", 60)
-
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
