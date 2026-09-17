@@ -1,0 +1,445 @@
+"""The operator console's API.
+
+Two things matter most here, and they pull in opposite directions: it must show
+an operator everything across every tenant, and it must show a tenant nothing.
+So every endpoint is checked for staff-only access, and the interesting reads
+are checked for the arithmetic an operator would otherwise have to trust.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
+from apps.billing.services import mark_invoice_paid, purchase_seats, subscribe
+from apps.ops import metrics
+from apps.teams.services import add_member_by_phone, create_team
+
+pytestmark = pytest.mark.django_db
+
+User = get_user_model()
+
+
+# --- fixtures --------------------------------------------------------------
+
+
+@pytest.fixture
+def staff(db):
+    return User.objects.create_user(phone="+998900000001", is_staff=True)
+
+
+@pytest.fixture
+def ops_client(api_client, staff):
+    api_client.force_authenticate(user=staff)
+    return api_client
+
+
+@pytest.fixture
+def monthly_plan(db):
+    return Plan.objects.create(
+        code="team", name="Team", currency="UZS",
+        price=29_000_000, seat_price=4_500_000, included_seats=5,
+        period=Plan.Period.MONTHLY,
+    )
+
+
+@pytest.fixture
+def yearly_plan(db):
+    return Plan.objects.create(
+        code="team-yearly", name="Team (yearly)", currency="UZS",
+        price=120_000_000, seat_price=0, included_seats=5,
+        period=Plan.Period.YEARLY,
+    )
+
+
+def _paid_team(user, plan, seats=None, name="Crew"):
+    team = create_team(name=name, created_by=user)
+    invoice = subscribe(team=team, plan=plan, seats=seats, actor=user)
+    mark_invoice_paid(invoice=invoice, gateway="manual", external_id=f"tx-{team.pk}")
+    return team
+
+
+# --- access ----------------------------------------------------------------
+
+OPS_READS = [
+    "ops:overview",
+    "ops:revenue",
+    "ops:subscription-list",
+    "ops:invoice-list",
+    "ops:plan-list",
+    "ops:webhook-list",
+]
+
+
+@pytest.mark.parametrize("route", OPS_READS)
+def test_a_normal_user_cannot_read_the_console(auth_client, route):
+    """A tenant must not be able to see other tenants' billing."""
+    assert auth_client.get(reverse(route)).status_code == 403
+
+
+@pytest.mark.parametrize("route", OPS_READS)
+def test_an_anonymous_caller_cannot_read_the_console(api_client, route):
+    assert api_client.get(reverse(route)).status_code in (401, 403)
+
+
+def test_a_team_leader_is_not_an_operator(api_client, user, monthly_plan):
+    """Leading a team is not the same as running the business."""
+    _paid_team(user, monthly_plan)
+    api_client.force_authenticate(user=user)
+    assert api_client.get(reverse("ops:subscription-list")).status_code == 403
+
+
+def test_staff_can_read_the_console(ops_client):
+    assert ops_client.get(reverse("ops:overview")).status_code == 200
+
+
+def test_is_staff_is_reported_to_the_client(api_client, staff, user):
+    """The console is hidden client-side on this flag; the API re-checks it."""
+    api_client.force_authenticate(user=staff)
+    assert api_client.get(reverse("users:me")).data["is_staff"] is True
+
+    api_client.force_authenticate(user=user)
+    assert api_client.get(reverse("users:me")).data["is_staff"] is False
+
+
+def test_is_staff_cannot_be_granted_through_the_profile(auth_client, user):
+    """Otherwise the console would be one PATCH away for anybody."""
+    response = auth_client.patch(reverse("users:me"), {"is_staff": True})
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.is_staff is False
+
+
+# --- overview --------------------------------------------------------------
+
+
+def test_mrr_counts_only_active_subscriptions(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan, seats=7, name="Paying")
+
+    other = User.objects.create_user(phone="+998900000002")
+    unpaid = create_team(name="Not paying", created_by=other)
+    subscribe(team=unpaid, plan=monthly_plan, actor=other)  # invoice never settled
+
+    body = ops_client.get(reverse("ops:overview")).data
+    expected = monthly_plan.price + monthly_plan.seat_price * 2
+    assert body["mrr"] == [{"currency": "UZS", "amount": expected, "display": "380000.00 UZS"}]
+    assert body["subscriptions"]["by_status"]["active"] == 1
+    assert body["subscriptions"]["by_status"]["incomplete"] == 1
+
+
+def test_a_yearly_licence_is_spread_across_the_year(ops_client, user, yearly_plan):
+    _paid_team(user, yearly_plan)
+    body = ops_client.get(reverse("ops:overview")).data
+    assert body["mrr"][0]["amount"] == yearly_plan.price // 12
+
+
+def test_a_lifetime_licence_contributes_no_recurring_revenue(ops_client, user):
+    forever = Plan.objects.create(
+        code="forever", name="Forever", currency="UZS", price=50_000_000,
+        included_seats=5, period=Plan.Period.LIFETIME,
+    )
+    _paid_team(user, forever)
+
+    body = ops_client.get(reverse("ops:overview")).data
+    assert body["mrr"] == []
+    # It still shows as collected: the money did arrive.
+    assert body["collected_this_month"][0]["amount"] == 50_000_000
+
+
+def test_currencies_are_never_added_together(ops_client, user, monthly_plan):
+    dollars = Plan.objects.create(
+        code="usd", name="USD plan", currency="USD", price=9_900, included_seats=5
+    )
+    _paid_team(user, monthly_plan, name="Sums")
+    other = User.objects.create_user(phone="+998900000003")
+    _paid_team(other, dollars, name="Dollars")
+
+    body = ops_client.get(reverse("ops:overview")).data
+    assert [row["currency"] for row in body["mrr"]] == ["USD", "UZS"]
+    assert {row["currency"]: row["amount"] for row in body["mrr"]} == {
+        "USD": 9_900,
+        "UZS": monthly_plan.price,
+    }
+
+
+def test_outstanding_is_what_has_been_invoiced_and_not_paid(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    purchase_seats(team=team, additional=2, actor=user)  # left unpaid
+
+    body = ops_client.get(reverse("ops:overview")).data
+    assert body["outstanding"][0]["amount"] == monthly_plan.seat_price * 2
+
+
+def test_idle_seats_are_what_the_customer_paid_for_and_is_not_using(
+    ops_client, user, monthly_plan
+):
+    team = _paid_team(user, monthly_plan, seats=8)
+    add_member_by_phone(team=team, phone="+998911112233", role="member", actor=user)
+
+    body = ops_client.get(reverse("ops:overview")).data
+    # Leader + one held invite against eight paid seats.
+    assert body["seats"] == {"sold": 8, "used": 2, "idle": 6}
+
+
+def test_attention_lists_what_needs_chasing(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+    subscription.status = Subscription.Status.PAST_DUE
+    subscription.save(update_fields=["status"])
+
+    Invoice.objects.filter(subscription=subscription).update(
+        status=Invoice.Status.OPEN, due_at=timezone.now() - timedelta(days=2)
+    )
+    WebhookEvent.objects.create(
+        gateway="manual", event_id="e1", status=WebhookEvent.Status.FAILED
+    )
+
+    body = ops_client.get(reverse("ops:overview")).data["attention"]
+    assert body["overdue_invoices"] == 1
+    assert body["past_due_subscriptions"] == 1
+    assert body["failed_webhooks"] == 1
+
+
+def test_revenue_is_reported_by_month(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan)
+    rows = ops_client.get(reverse("ops:revenue"), {"months": 3}).data
+    assert len(rows) == 3
+    assert rows[-1]["month"] == timezone.now().strftime("%Y-%m")
+    assert rows[-1]["collected"][0]["amount"] == monthly_plan.price
+
+
+# --- subscriptions ---------------------------------------------------------
+
+
+def test_the_subscription_list_shows_every_tenant(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan, name="One")
+    other = User.objects.create_user(phone="+998900000004")
+    _paid_team(other, monthly_plan, name="Two")
+
+    body = ops_client.get(reverse("ops:subscription-list")).data
+    assert body["count"] == 2
+    assert {row["team"]["name"] for row in body["results"]} == {"One", "Two"}
+
+
+def test_seats_used_counts_members_and_held_invites(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=6)
+    add_member_by_phone(team=team, phone="+998911110001", role="member", actor=user)
+    add_member_by_phone(team=team, phone="+998911110002", role="member", actor=user)
+
+    row = ops_client.get(reverse("ops:subscription-list")).data["results"][0]
+    assert row["seats"] == 6
+    assert row["seats_used"] == 3  # leader + two held invites
+    assert row["seats_idle"] == 3
+
+
+def test_the_list_carries_the_leader_so_an_operator_can_call_them(
+    ops_client, user, monthly_plan
+):
+    _paid_team(user, monthly_plan)
+    row = ops_client.get(reverse("ops:subscription-list")).data["results"][0]
+    assert row["leader_phone"] == user.phone
+
+
+def test_subscriptions_can_be_filtered_by_status(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan, name="Active one")
+    other = User.objects.create_user(phone="+998900000005")
+    unpaid = create_team(name="Unpaid", created_by=other)
+    subscribe(team=unpaid, plan=monthly_plan, actor=other)
+
+    body = ops_client.get(reverse("ops:subscription-list"), {"status": "active"}).data
+    assert body["count"] == 1
+    assert body["results"][0]["team"]["name"] == "Active one"
+
+
+def test_subscriptions_can_be_searched_by_team_name(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan, name="Brigade 7")
+    other = User.objects.create_user(phone="+998900000006")
+    _paid_team(other, monthly_plan, name="Foundations")
+
+    body = ops_client.get(reverse("ops:subscription-list"), {"search": "brigade"}).data
+    assert body["count"] == 1
+
+
+def test_listing_subscriptions_does_not_scale_its_queries_with_rows(
+    ops_client, user, monthly_plan, django_assert_max_num_queries
+):
+    """The seat count and leader lookup are per-row properties; both are
+    annotated or prefetched, so ten tenants cost the same as one."""
+    for n in range(10):
+        owner = User.objects.create_user(phone=f"+99890100{n:04d}")
+        _paid_team(owner, monthly_plan, name=f"Team {n}")
+
+    with django_assert_max_num_queries(10):
+        assert ops_client.get(reverse("ops:subscription-list")).data["count"] == 10
+
+
+# --- invoices --------------------------------------------------------------
+
+
+def test_settling_an_invoice_grants_the_entitlement(ops_client, user, monthly_plan, staff):
+    team = _paid_team(user, monthly_plan)
+    invoice = purchase_seats(team=team, additional=3, actor=user)
+
+    response = ops_client.post(
+        reverse("ops:invoice-settle", args=[invoice.pk]), {"reference": "BANK-77"}
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data["status"] == "paid"
+    assert response.data["settled_by"] == "manual"
+    assert Subscription.objects.get(team=team).seats == 8
+
+    payment = Payment.objects.get(external_id=f"ops:{invoice.number}")
+    # Who confirmed it and against what bank reference — this is the audit trail.
+    assert payment.payload["by"] == str(staff.pk)
+    assert payment.payload["reference"] == "BANK-77"
+
+
+def test_settling_twice_grants_once(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    invoice = purchase_seats(team=team, additional=3, actor=user)
+    url = reverse("ops:invoice-settle", args=[invoice.pk])
+
+    assert ops_client.post(url, {}).status_code == 200
+    second = ops_client.post(url, {})
+
+    assert second.status_code == 400
+    assert second.data["error"]["code"] == "invoice_not_open"
+    assert Subscription.objects.get(team=team).seats == 8
+    assert Payment.objects.filter(invoice=invoice).count() == 1
+
+
+def test_a_normal_user_cannot_settle_an_invoice(api_client, user, monthly_plan):
+    """The obvious attack: pay for nothing by calling the operator's endpoint."""
+    team = _paid_team(user, monthly_plan)
+    invoice = purchase_seats(team=team, additional=50, actor=user)
+    api_client.force_authenticate(user=user)
+
+    assert api_client.post(reverse("ops:invoice-settle", args=[invoice.pk])).status_code == 403
+    invoice.refresh_from_db()
+    assert invoice.status == Invoice.Status.OPEN
+    assert Subscription.objects.get(team=team).seats == 5
+
+
+def test_voiding_an_invoice_writes_it_off(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    invoice = purchase_seats(team=team, additional=2, actor=user)
+
+    response = ops_client.post(reverse("ops:invoice-void", args=[invoice.pk]))
+
+    assert response.status_code == 200
+    assert response.data["status"] == "void"
+    assert Subscription.objects.get(team=team).seats == 5
+
+
+def test_a_paid_invoice_cannot_be_voided(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    invoice = Invoice.objects.get(subscription__team=team)
+
+    response = ops_client.post(reverse("ops:invoice-void", args=[invoice.pk]))
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "already_paid"
+
+
+def test_overdue_invoices_can_be_singled_out(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    late = purchase_seats(team=team, additional=1, actor=user)
+    Invoice.objects.filter(pk=late.pk).update(due_at=timezone.now() - timedelta(days=3))
+    purchase_seats(team=team, additional=1, actor=user)  # not yet due
+
+    body = ops_client.get(reverse("ops:invoice-list"), {"overdue": "true"}).data
+    assert body["count"] == 1
+    assert body["results"][0]["number"] == late.number
+    assert body["results"][0]["is_overdue"] is True
+
+
+def test_invoices_can_be_searched_by_number(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    invoice = purchase_seats(team=team, additional=1, actor=user)
+
+    body = ops_client.get(reverse("ops:invoice-list"), {"search": invoice.number}).data
+    assert body["count"] == 1
+
+
+# --- plans -----------------------------------------------------------------
+
+
+def test_a_price_can_be_changed(ops_client, monthly_plan):
+    response = ops_client.patch(
+        reverse("ops:plan-detail", args=["team"]), {"price": 35_000_000}
+    )
+
+    assert response.status_code == 200
+    monthly_plan.refresh_from_db()
+    assert monthly_plan.price == 35_000_000
+    assert response.data["price_display"] == "350000.00 UZS"
+
+
+def test_changing_a_price_does_not_touch_an_existing_subscription(
+    ops_client, user, monthly_plan
+):
+    """An invoice records what was bought. A new price applies from renewal."""
+    team = _paid_team(user, monthly_plan)
+    before = Invoice.objects.get(subscription__team=team).total
+
+    ops_client.patch(reverse("ops:plan-detail", args=["team"]), {"price": 99_000_000})
+
+    assert Invoice.objects.get(subscription__team=team).total == before
+    assert Subscription.objects.get(team=team).is_usable
+
+
+def test_the_fields_that_reinterpret_history_are_read_only(ops_client, monthly_plan):
+    """`code`, `currency` and `period` are what old invoices were priced
+    against. Changing one would silently restate them."""
+    ops_client.patch(
+        reverse("ops:plan-detail", args=["team"]),
+        {"code": "renamed", "currency": "USD", "period": "yearly"},
+    )
+
+    monthly_plan.refresh_from_db()
+    assert (monthly_plan.code, monthly_plan.currency, monthly_plan.period) == (
+        "team", "UZS", "monthly",
+    )
+
+
+def test_the_plan_list_shows_how_many_are_on_each(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan)
+    rows = ops_client.get(reverse("ops:plan-list")).data
+    assert {row["code"]: row["subscriber_count"] for row in rows}["team"] == 1
+
+
+def test_a_normal_user_cannot_change_a_price(auth_client, monthly_plan):
+    response = auth_client.patch(reverse("ops:plan-detail", args=["team"]), {"price": 1})
+    assert response.status_code == 403
+    monthly_plan.refresh_from_db()
+    assert monthly_plan.price == 29_000_000
+
+
+# --- webhook log -----------------------------------------------------------
+
+
+def test_failed_callbacks_are_visible_with_their_error(ops_client):
+    WebhookEvent.objects.create(
+        gateway="manual", event_id="evt-1", event_type="payment.succeeded",
+        status=WebhookEvent.Status.FAILED, error="Signature mismatch.",
+    )
+
+    body = ops_client.get(reverse("ops:webhook-list"), {"status": "failed"}).data
+    assert body["count"] == 1
+    assert body["results"][0]["error"] == "Signature mismatch."
+
+
+# --- the metric functions themselves ---------------------------------------
+
+
+def test_monthly_value_of_a_plan_with_extra_seats(user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=9)
+    subscription = Subscription.objects.get(team=team)
+    assert metrics.monthly_value(subscription) == (
+        monthly_plan.price + monthly_plan.seat_price * 4
+    )

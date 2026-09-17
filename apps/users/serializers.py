@@ -41,6 +41,11 @@ class UserSerializer(serializers.ModelSerializer):
             "last_name",
             "full_name",
             "is_active",
+            # Read-only, and only ever true for accounts a human granted it to.
+            # The client uses it to decide whether to show the operator console
+            # at all; the API re-checks it on every request there, so this is a
+            # hint for the interface and never the control.
+            "is_staff",
             "date_joined",
         ]
         read_only_fields = [
@@ -49,6 +54,7 @@ class UserSerializer(serializers.ModelSerializer):
             "is_phone_verified",
             "telegram_username",
             "is_active",
+            "is_staff",
             "date_joined",
         ]
 

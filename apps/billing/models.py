@@ -248,12 +248,20 @@ class Subscription(BaseModel):
     def seats_used(self) -> int:
         """Seats taken, counting invites that have not been accepted yet.
 
+        A list view annotates ``seats_used_count`` and this returns that
+        instead, because two queries per row is fine for one team's own page
+        and ruinous for an operator listing every subscription there is.
+
         A pending invite reserves a seat. Without that, a leader could invite a
         hundred phone numbers against a five-seat licence and watch them all
         land the moment their owners signed in — the quota would only bite
         after the fact, on people who had already been told they were on the
         team.
         """
+        annotated = getattr(self, "seats_used_count", None)
+        if annotated is not None:
+            return annotated
+
         # Imported here, not at module scope: billing refers to teams only by
         # the string in its foreign key, which is what keeps the two apps
         # loadable in either order.
@@ -491,3 +499,18 @@ class WebhookEvent(BaseModel):
         self.error = error[:2000]
         self.processed_at = timezone.now()
         self.save(update_fields=["status", "error", "processed_at"])
+
+# --- choice-set aliases ----------------------------------------------------
+#
+# drf-spectacular's `ENUM_NAME_OVERRIDES` resolves a dotted path only as far as
+# `module.attribute.choices`; it cannot walk into a class nested inside a model.
+# These aliases give each set a module-level name so the generated client enums
+# can be pinned. They are the same objects, not copies.
+
+SubscriptionStatus = Subscription.Status
+InvoiceStatus = Invoice.Status
+InvoiceKind = Invoice.Kind
+InvoiceLineKind = InvoiceLine.Kind
+PaymentStatus = Payment.Status
+WebhookEventStatus = WebhookEvent.Status
+BillingPeriod = Plan.Period
