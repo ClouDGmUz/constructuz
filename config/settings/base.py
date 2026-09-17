@@ -50,6 +50,8 @@ LOCAL_APPS = [
     "apps.users",
     "apps.telegram",
     "apps.teams",
+    # After teams: billing hangs off a team and listens for new ones.
+    "apps.billing",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -235,3 +237,41 @@ PHONE_LOGIN_CODE_TTL = env.int("PHONE_LOGIN_CODE_TTL", 300)  # seconds
 PHONE_LOGIN_MAX_ATTEMPTS = env.int("PHONE_LOGIN_MAX_ATTEMPTS", 5)
 PHONE_LOGIN_RATE_WINDOW = env.int("PHONE_LOGIN_RATE_WINDOW", 3600)  # seconds
 PHONE_LOGIN_RATE_MAX = env.int("PHONE_LOGIN_RATE_MAX", 5)  # sessions per phone per window
+
+# --- Billing ---------------------------------------------------------------
+
+# The paywall. On by default, and it fails closed: a deployment with no plans
+# seeded has no teams that can do anything. That is the safe direction for a
+# paywall, but it does make `manage.py billing_seed_plans` a required step
+# after migrating. Turn it off to run the product without billing at all.
+BILLING_ENFORCED = env.bool("BILLING_ENFORCED", True)
+
+# How long a lapsed subscription keeps working while a late payment clears. A
+# bank transfer that arrives a day after the period ended should not lock a
+# crew out on site.
+BILLING_GRACE_DAYS = env.int("BILLING_GRACE_DAYS", 3)
+BILLING_INVOICE_DUE_DAYS = env.int("BILLING_INVOICE_DUE_DAYS", 7)
+
+# Gateway registry: URL segment -> class. The webhook route is
+# /api/v1/billing/webhooks/<segment>/, so adding a provider is one class in
+# apps/billing/gateways/ plus one line here - no new route, no migration.
+BILLING_GATEWAYS = {
+    "manual": "apps.billing.gateways.manual.ManualGateway",
+}
+BILLING_DEFAULT_GATEWAY = env("BILLING_DEFAULT_GATEWAY", default="manual")
+
+# Shared secret for the manual gateway's webhook. Left empty, that endpoint
+# refuses every callback - the correct behaviour for an unconfigured money
+# endpoint.
+BILLING_WEBHOOK_SECRET = env("BILLING_WEBHOOK_SECRET", default="")
+BILLING_WEBHOOK_TOLERANCE = env.int("BILLING_WEBHOOK_TOLERANCE", 300)  # seconds
+
+# Shown to the customer by the manual gateway in place of a payment page.
+BILLING_MANUAL_PAYEE = env("BILLING_MANUAL_PAYEE", default="")
+BILLING_MANUAL_INSTRUCTIONS = env(
+    "BILLING_MANUAL_INSTRUCTIONS",
+    default=(
+        "Transfer the amount shown and quote the invoice number as the payment "
+        "reference. Access opens once the payment is confirmed."
+    ),
+)

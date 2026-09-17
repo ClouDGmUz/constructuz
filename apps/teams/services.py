@@ -12,6 +12,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
+from apps.billing.services import assert_seat_available
 from apps.core.phone import normalize_phone
 
 from .models import Invite, Membership, Team
@@ -52,10 +53,18 @@ def add_member_by_phone(*, team: Team, phone: str, role: str, actor) -> dict:
 
     Returns ``{"membership": ...}`` or ``{"invite": ...}`` so the caller can
     report which happened.
+
+    Raises :class:`apps.billing.services.PaymentRequired` when the team has no
+    seat free. The check is here, in the service, rather than only in the view,
+    so every path onto a team goes through it.
     """
     phone = normalize_phone(phone)
     role = _validated_role(role)
     _lock(team)
+
+    # Before the lookup, because both outcomes take a seat: a pending invite
+    # reserves one exactly as a membership occupies one.
+    assert_seat_available(team)
 
     if role == Role.LEADER:
         raise TeamError(
@@ -185,6 +194,12 @@ def accept_pending_invites(*, user) -> list[Membership]:
 
     Called when a phone is confirmed through Telegram, so someone invited before
     they had an account lands in their teams on first sign-in.
+
+    No seat check here, deliberately. The seat was reserved when the invite was
+    raised — a pending invite already counts against the quota — so converting
+    it is net-neutral, and re-checking would refuse the very person the team
+    paid to add. It also runs during sign-in, where a refusal would be a
+    confusing way to learn about somebody else's billing.
     """
     invites = list(
         Invite.objects.select_for_update()

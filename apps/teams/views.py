@@ -17,6 +17,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.billing.permissions import HasActiveSubscription
+from apps.billing.services import BillingError
+
 from .models import Invite, Membership, Team
 from .permissions import HasTeamCapability, IsTeamMember
 from .roles import (
@@ -61,12 +64,35 @@ def _error(exc: TeamError, http_status: int = status.HTTP_400_BAD_REQUEST) -> Re
     )
 
 
+def _billing_error(exc: BillingError) -> Response:
+    """Answer a billing refusal with the status it asks for — usually 402.
+
+    402 rather than 403 on purpose: 403 tells a client that the person is wrong
+    for the job, which paying will never fix, while 402 names a problem the
+    team leader can actually go and solve.
+    """
+    return Response(
+        {"error": {"code": exc.code, "message": str(exc), "details": {}}},
+        status=exc.http_status,
+    )
+
+
 @extend_schema(tags=["teams"])
 class TeamViewSet(viewsets.ModelViewSet):
     """Teams the caller belongs to."""
 
-    permission_classes = [IsAuthenticated, IsTeamMember, HasTeamCapability]
+    permission_classes = [
+        IsAuthenticated,
+        IsTeamMember,
+        HasTeamCapability,
+        HasActiveSubscription,
+    ]
     serializer_class = TeamSerializer
+
+    # DELETE is left outside the wall on purpose. Walling the exit is how a
+    # lapsed customer ends up unable to wind their own team down, which is a
+    # worse outcome than letting them go. POST is the transfer action.
+    paywall_methods = frozenset({"POST", "PUT", "PATCH"})
 
     capability_map = {
         "GET": TEAM_VIEW,
@@ -144,7 +170,17 @@ class TeamViewSet(viewsets.ModelViewSet):
 class TeamMemberViewSet(viewsets.ViewSet):
     """Membership of one team."""
 
-    permission_classes = [IsAuthenticated, IsTeamMember, HasTeamCapability]
+    permission_classes = [
+        IsAuthenticated,
+        IsTeamMember,
+        HasTeamCapability,
+        HasActiveSubscription,
+    ]
+
+    # Only adding is walled. Removing someone or changing their role costs the
+    # customer nothing and reduces what they are using, so a lapsed team is
+    # still allowed to do both.
+    paywall_methods = frozenset({"POST"})
 
     def _team(self, team_pk) -> Team:
         return get_object_or_404(
@@ -171,6 +207,9 @@ class TeamMemberViewSet(viewsets.ViewSet):
                 response=AddMemberResultSerializer,
                 description="No account yet; a pending invite was stored.",
             ),
+            402: OpenApiResponse(
+                description="The team has no seat free, or its licence has lapsed.",
+            ),
         },
         description=(
             "Add someone by phone number. A number that already has an account "
@@ -191,6 +230,9 @@ class TeamMemberViewSet(viewsets.ViewSet):
                 role=serializer.validated_data["role"],
                 actor=request.user,
             )
+        except BillingError as exc:
+            # No seat left, or the licence has lapsed. 402, with the reason.
+            return _billing_error(exc)
         except TeamError as exc:
             return _error(exc, status.HTTP_409_CONFLICT)
 
@@ -236,7 +278,12 @@ class TeamMemberViewSet(viewsets.ViewSet):
 
 @extend_schema(tags=["teams"])
 class TeamInviteViewSet(viewsets.ViewSet):
-    """Invites waiting on a phone number that has not signed in yet."""
+    """Invites waiting on a phone number that has not signed in yet.
+
+    Not behind the paywall: the only write here is revoking, which frees a
+    reserved seat. Blocking it would mean a team that ran out of seats could
+    not clear the invites holding them.
+    """
 
     permission_classes = [IsAuthenticated, IsTeamMember, HasTeamCapability]
 
