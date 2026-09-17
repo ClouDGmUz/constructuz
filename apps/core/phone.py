@@ -19,28 +19,42 @@ class InvalidPhoneNumber(ValidationError):
 def normalize_phone(raw: str, region: str | None = None) -> str:
     """Return ``raw`` as an E.164 string (``+998901234567``).
 
-    ``region`` defaults to ``settings.DEFAULT_PHONE_REGION`` and is only used
-    for numbers written without an international prefix.
+    ``region`` defaults to ``settings.DEFAULT_PHONE_REGION`` and is used for
+    numbers written without an international prefix.
+
+    A number with no leading ``+`` is genuinely ambiguous, and both readings
+    have to be tried:
+
+    ``901234567``
+        Typed by hand. National, and only meaningful against ``region``.
+
+    ``998901234567``
+        Telegram, which strips the plus. Already international.
+
+    National is attempted first. Where both readings parse, they agree —
+    libphonenumber recognises a leading country code and resolves the national
+    form to the same E.164 — and where only one parses, it is the right one.
     """
     if not raw or not str(raw).strip():
         raise InvalidPhoneNumber("Phone number is required.")
 
     candidate = str(raw).strip().replace(" ", "").replace("-", "")
-    if not candidate.startswith("+"):
-        # Telegram omits the plus; assume the digits are already international
-        # when they are too long to be a national number in the default region.
-        candidate = "+" + candidate.lstrip("+")
-
     region = region or getattr(settings, "DEFAULT_PHONE_REGION", None)
-    try:
-        parsed = phonenumbers.parse(candidate, region)
-    except phonenumbers.NumberParseException as exc:
-        raise InvalidPhoneNumber("Enter a valid phone number.") from exc
 
-    if not phonenumbers.is_valid_number(parsed):
-        raise InvalidPhoneNumber("Enter a valid phone number.")
+    if candidate.startswith("+"):
+        attempts = [(candidate, None)]
+    else:
+        attempts = [(candidate, region), ("+" + candidate, None)]
 
-    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    for text, parse_region in attempts:
+        try:
+            parsed = phonenumbers.parse(text, parse_region)
+        except phonenumbers.NumberParseException:
+            continue
+        if phonenumbers.is_valid_number(parsed):
+            return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+    raise InvalidPhoneNumber("Enter a valid phone number.")
 
 
 def phones_match(left: str, right: str) -> bool:
