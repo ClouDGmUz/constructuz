@@ -2,7 +2,7 @@
 
 from django.contrib.auth.base_user import BaseUserManager
 
-from apps.core.phone import normalize_phone
+from apps.core.phone import InvalidPhoneNumber, normalize_phone
 
 
 class UserManager(BaseUserManager):
@@ -48,4 +48,18 @@ class UserManager(BaseUserManager):
         return self._create_user(phone, password, **extra_fields)
 
     def get_by_natural_key(self, username):
-        return self.get(phone=normalize_phone(username))
+        """Look a user up by phone, in whatever shape the caller had it.
+
+        An unparseable number is reported as "no such user" rather than as a
+        validation error. Django's ``ModelBackend`` only catches
+        ``DoesNotExist``, so anything else escaping from here leaves the admin
+        login form as a 500 — when all that happened is that somebody typed a
+        number wrong.
+        """
+        try:
+            phone = normalize_phone(username)
+        except InvalidPhoneNumber as exc:
+            raise self.model.DoesNotExist(
+                f"No user with phone {username!r}: not a valid phone number."
+            ) from exc
+        return self.get(phone=phone)
