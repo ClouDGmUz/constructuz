@@ -52,6 +52,9 @@ LOCAL_APPS = [
     "apps.teams",
     # After teams: billing hangs off a team and listens for new ones.
     "apps.billing",
+    # The staff-only operator console. Reads across every tenant, so it comes
+    # last and depends on the others rather than the other way round.
+    "apps.ops",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -186,9 +189,22 @@ SPECTACULAR_SETTINGS = {
     # Invite, and the member-only set the write endpoints accept (leadership
     # moves through the transfer endpoint, never a role field). Naming the full
     # one keeps the generated client enums stable.
+    # The operator console serializes the same choice sets as the tenant API
+    # does, so every one of them now appears in more than one component. Without
+    # a name here, drf-spectacular falls back to a hashed name like
+    # `Status267Enum`, which changes whenever the components do and churns every
+    # generated client.
     "ENUM_NAME_OVERRIDES": {
         "TeamRoleEnum": "apps.teams.roles.Role.choices",
         "AssignableTeamRoleEnum": "apps.teams.roles.ASSIGNABLE_ROLES",
+        "InviteStatusEnum": "apps.teams.models.InviteStatus.choices",
+        "SubscriptionStatusEnum": "apps.billing.models.SubscriptionStatus.choices",
+        "InvoiceStatusEnum": "apps.billing.models.InvoiceStatus.choices",
+        "InvoiceKindEnum": "apps.billing.models.InvoiceKind.choices",
+        "InvoiceLineKindEnum": "apps.billing.models.InvoiceLineKind.choices",
+        "PaymentStatusEnum": "apps.billing.models.PaymentStatus.choices",
+        "WebhookEventStatusEnum": "apps.billing.models.WebhookEventStatus.choices",
+        "BillingPeriodEnum": "apps.billing.models.BillingPeriod.choices",
     },
 }
 

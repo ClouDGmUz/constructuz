@@ -1,0 +1,290 @@
+"""The operator console's API.
+
+Staff only, every endpoint, through ``IsAdminUser``. Nothing here is
+tenant-scoped: that is the whole point of it, and also why the permission is
+declared on a base class rather than per view — a new endpoint added to this
+module is staff-only by default, and forgetting to say so cannot quietly expose
+every customer's billing.
+
+This sits *alongside* the Django admin rather than replacing it. Daily work
+lives here: see who owes money, confirm a payment, change a price, find out why
+a callback did not land. Rare and destructive things — deleting rows, fixing
+data by hand, granting permissions — stay in the admin, which does not depend
+on this code being right.
+
+Reads are deliberately generous and writes are deliberately few. The only
+mutations are the three an operator actually performs: settle an invoice, void
+one, and edit a price.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from django.db.models import Count, Prefetch, Q
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.permissions import IsAdminUser
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
+from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
+from apps.teams.models import Membership
+
+from . import metrics
+from .serializers import (
+    MoneyBucketSerializer,
+    OpsInvoiceSerializer,
+    OpsPlanSerializer,
+    OpsSubscriptionSerializer,
+    OpsWebhookEventSerializer,
+    OverviewSerializer,
+    SettleInvoiceSerializer,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class StaffOnly:
+    """Mixin, so staff-only is the default rather than something to remember."""
+
+    permission_classes = [IsAdminUser]
+
+
+def _error(exc: BillingError) -> Response:
+    return Response(
+        {"error": {"code": exc.code, "message": str(exc), "details": {}}},
+        status=getattr(exc, "http_status", status.HTTP_400_BAD_REQUEST),
+    )
+
+
+@extend_schema(tags=["ops"])
+class OverviewView(StaffOnly, APIView):
+    """Recurring revenue, what is owed, and what needs looking at."""
+
+    @extend_schema(
+        responses={200: OverviewSerializer},
+        description=(
+            "Every money figure is a list with one entry per currency. There is "
+            "no exchange rate in this system, so totals are never combined."
+        ),
+    )
+    def get(self, request):
+        return Response(OverviewSerializer(metrics.overview()).data)
+
+
+@extend_schema(tags=["ops"])
+class RevenueView(StaffOnly, APIView):
+    """Collected revenue by month, oldest first."""
+
+    @extend_schema(
+        parameters=[OpenApiParameter("months", int, description="How far back. Default 12.")],
+        responses={200: MoneyBucketSerializer(many=True)},
+    )
+    def get(self, request):
+        try:
+            months = max(1, min(36, int(request.query_params.get("months", 12))))
+        except (TypeError, ValueError):
+            months = 12
+        return Response(MoneyBucketSerializer(metrics.revenue_by_month(months), many=True).data)
+
+
+@extend_schema(tags=["ops"])
+class OpsSubscriptionViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """Every customer's licence."""
+
+    serializer_class = OpsSubscriptionSerializer
+    filterset_fields = ["status", "plan__code", "cancel_at_period_end"]
+    search_fields = ["team__name", "plan__code"]
+    ordering_fields = ["created_at", "current_period_end", "seats", "status"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Subscription.objects.none()
+        return (
+            Subscription.objects.select_related("plan", "team")
+            # The leader's phone is the operator's way of contacting a customer,
+            # and `Team.leader` is a query per row without this.
+            .prefetch_related(
+                Prefetch(
+                    "team__memberships",
+                    queryset=Membership.objects.filter(role="leader").select_related("user"),
+                    to_attr="_leader_rows",
+                )
+            )
+            .annotate(
+                # Counted the same way the paywall counts it: members plus the
+                # invites still holding a seat.
+                seats_used_count=Count("team__memberships", distinct=True)
+                + Count(
+                    "team__invites",
+                    filter=Q(team__invites__status="pending"),
+                    distinct=True,
+                ),
+                open_invoice_count=Count(
+                    "invoices", filter=Q(invoices__status=Invoice.Status.OPEN), distinct=True
+                ),
+            )
+        )
+
+
+@extend_schema(tags=["ops"])
+class OpsInvoiceViewSet(
+    StaffOnly, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+):
+    """Every invoice, and the two things an operator does to one."""
+
+    serializer_class = OpsInvoiceSerializer
+    filterset_fields = ["status", "kind", "currency"]
+    search_fields = ["number", "subscription__team__name"]
+    ordering_fields = ["created_at", "due_at", "paid_at", "total"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Invoice.objects.none()
+        queryset = Invoice.objects.select_related(
+            "plan", "subscription", "subscription__team"
+        ).prefetch_related(
+            Prefetch(
+                "payments",
+                queryset=Payment.objects.filter(status=Payment.Status.PAID),
+                to_attr="_paid_rows",
+            )
+        )
+        if self.request.query_params.get("overdue") in {"1", "true", "True"}:
+            from django.utils import timezone
+
+            queryset = queryset.filter(status=Invoice.Status.OPEN, due_at__lt=timezone.now())
+        return queryset
+
+    @extend_schema(
+        request=SettleInvoiceSerializer,
+        responses={
+            200: OpsInvoiceSerializer,
+            400: OpenApiResponse(description="Not an open invoice."),
+        },
+        description=(
+            "Confirm money that arrived somewhere this API cannot see — a bank "
+            "transfer, a cash office. Goes through the same function a gateway "
+            "callback does, so it gets the same grant, the same locking and the "
+            "same idempotency; settling twice grants once."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        invoice = self.get_object()
+        serializer = SettleInvoiceSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        if not invoice.is_open:
+            return Response(
+                {
+                    "error": {
+                        "code": "invoice_not_open",
+                        "message": f"Invoice {invoice.number} is already {invoice.status}.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            mark_invoice_paid(
+                invoice=invoice,
+                gateway="manual",
+                # Keyed on the invoice, so settling the same one twice updates
+                # one payment row rather than adding a second.
+                external_id=f"ops:{invoice.number}",
+                payload={
+                    "source": "ops_console",
+                    "by": str(request.user.pk),
+                    "by_phone": request.user.phone,
+                    "reference": serializer.validated_data.get("reference", ""),
+                    "note": serializer.validated_data.get("note", ""),
+                },
+            )
+        except BillingError as exc:
+            return _error(exc)
+
+        logger.info(
+            "Invoice %s settled by hand by %s", invoice.number, request.user.pk
+        )
+        return Response(OpsInvoiceSerializer(self._reread(invoice)).data)
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsInvoiceSerializer},
+        description="Write off an invoice that will never be paid. A paid one cannot be voided.",
+    )
+    @action(detail=True, methods=["post"])
+    def void(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            void_invoice(invoice=invoice)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsInvoiceSerializer(self._reread(invoice)).data)
+
+    def _reread(self, invoice: Invoice) -> Invoice:
+        """Fetch the row again after a write, prefetches and all.
+
+        `refresh_from_db` is not enough: `Prefetch(to_attr=...)` stores its
+        result as a plain attribute, which refreshing does not clear, so a
+        payment made during the request would be serialized from the empty list
+        that was prefetched before it existed.
+        """
+        return self.get_queryset().get(pk=invoice.pk)
+
+
+@extend_schema(tags=["ops"])
+class OpsPlanViewSet(
+    StaffOnly, mixins.ListModelMixin, mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin, viewsets.GenericViewSet
+):
+    """The price list.
+
+    Editable, but only the parts that are safe to change. `code`, `currency`
+    and `period` are what existing invoices were priced against — changing one
+    would silently reinterpret history, so a new plan is the way to change them.
+
+    Changing a price never touches an existing subscription: an invoice records
+    what was bought, and the new price applies from the next renewal.
+    """
+
+    serializer_class = OpsPlanSerializer
+    lookup_field = "code"
+    pagination_class = None
+    ordering = ["sort_order", "price"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Plan.objects.none()
+        return Plan.objects.annotate(
+            subscriber_count=Count(
+                "subscriptions",
+                filter=Q(subscriptions__status=Subscription.Status.ACTIVE),
+                distinct=True,
+            )
+        ).order_by("sort_order", "price")
+
+
+@extend_schema(tags=["ops"])
+class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """The callback log — where you look when a customer says they paid.
+
+    Read-only here as it is in the admin. This is evidence.
+    """
+
+    serializer_class = OpsWebhookEventSerializer
+    filterset_fields = ["gateway", "status", "event_type"]
+    search_fields = ["event_id", "error"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return WebhookEvent.objects.none()
+        return WebhookEvent.objects.select_related("payment", "payment__invoice")

@@ -162,3 +162,7 @@ class Invite(BaseModel):
     @property
     def is_pending(self) -> bool:
         return self.status == self.Status.PENDING
+
+# See the note in apps/billing/models.py: a module-level name so the generated
+# client enum for this choice set can be pinned.
+InviteStatus = Invite.Status
