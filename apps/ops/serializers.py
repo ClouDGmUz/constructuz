@@ -1,0 +1,253 @@
+"""Serializers for the operator console.
+
+Deliberately separate from the customer-facing billing serializers. These show
+things a customer never sees — which team, who leads it, how much of what they
+bought is going unused — and keeping the two apart means a field added for an
+operator can never leak into a tenant's response by accident.
+"""
+
+from __future__ import annotations
+
+from rest_framework import serializers
+
+from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
+from apps.billing.money import format_minor
+
+
+class MoneySerializer(serializers.Serializer):
+    """One amount in one currency. Never summed across currencies."""
+
+    currency = serializers.CharField(read_only=True)
+    amount = serializers.IntegerField(read_only=True, help_text="Minor units.")
+    display = serializers.SerializerMethodField()
+
+    def get_display(self, obj: dict) -> str:
+        return format_minor(obj["amount"], obj["currency"])
+
+
+class TeamStubSerializer(serializers.Serializer):
+    id = serializers.UUIDField(read_only=True)
+    name = serializers.CharField(read_only=True)
+
+
+class OpsSubscriptionSerializer(serializers.ModelSerializer):
+    """One customer's licence, as the operator needs to see it."""
+
+    team = serializers.SerializerMethodField()
+    leader_phone = serializers.SerializerMethodField()
+    plan_code = serializers.CharField(source="plan.code", read_only=True)
+    plan_name = serializers.CharField(source="plan.name", read_only=True)
+    currency = serializers.CharField(source="plan.currency", read_only=True)
+    is_usable = serializers.BooleanField(read_only=True)
+    seats_used = serializers.IntegerField(read_only=True)
+    seats_idle = serializers.SerializerMethodField()
+    monthly_value = serializers.SerializerMethodField()
+    expires_at = serializers.DateTimeField(source="effective_end", read_only=True)
+    days_remaining = serializers.IntegerField(read_only=True, allow_null=True)
+    open_invoice_count = serializers.IntegerField(read_only=True, required=False)
+
+    class Meta:
+        model = Subscription
+        fields = [
+            "id",
+            "team",
+            "leader_phone",
+            "plan_code",
+            "plan_name",
+            "currency",
+            "status",
+            "is_usable",
+            "seats",
+            "seats_used",
+            "seats_idle",
+            "monthly_value",
+            "current_period_end",
+            "trial_end",
+            "expires_at",
+            "days_remaining",
+            "cancel_at_period_end",
+            "open_invoice_count",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_team(self, obj: Subscription) -> dict:
+        return {"id": str(obj.team_id), "name": obj.team.name}
+
+    def get_leader_phone(self, obj: Subscription) -> str | None:
+        """Prefers the rows the list view prefetched; `Team.leader` is a query."""
+        rows = getattr(obj.team, "_leader_rows", None)
+        if rows is not None:
+            return rows[0].user.phone if rows else None
+        leader = obj.team.leader
+        return leader.phone if leader else None
+
+    def get_seats_idle(self, obj: Subscription) -> int:
+        """Paid for and not used. The number that predicts a downgrade."""
+        return max(0, obj.seats - obj.seats_used)
+
+    def get_monthly_value(self, obj: Subscription) -> int:
+        from .metrics import monthly_value
+
+        return monthly_value(obj)
+
+
+class OpsInvoiceSerializer(serializers.ModelSerializer):
+    team = serializers.SerializerMethodField()
+    plan_code = serializers.CharField(source="plan.code", read_only=True, allow_null=True)
+    total_display = serializers.SerializerMethodField()
+    amount_paid = serializers.SerializerMethodField()
+    is_overdue = serializers.BooleanField(read_only=True)
+    settled_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Invoice
+        fields = [
+            "id",
+            "number",
+            "team",
+            "plan_code",
+            "kind",
+            "status",
+            "currency",
+            "total",
+            "total_display",
+            "amount_paid",
+            "seats_delta",
+            "period_months",
+            "grants_lifetime",
+            "due_at",
+            "is_overdue",
+            "paid_at",
+            "applied_at",
+            "settled_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_team(self, obj: Invoice) -> dict:
+        team = obj.subscription.team
+        return {"id": str(team.id), "name": team.name}
+
+    def get_total_display(self, obj: Invoice) -> str:
+        return format_minor(obj.total, obj.currency)
+
+    def _paid(self, obj: Invoice) -> list[Payment]:
+        """Settled payments, from the prefetch when the list view supplied one."""
+        rows = getattr(obj, "_paid_rows", None)
+        if rows is not None:
+            return rows
+        return list(obj.payments.filter(status=Payment.Status.PAID))
+
+    def get_amount_paid(self, obj: Invoice) -> int:
+        return sum(payment.amount for payment in self._paid(obj))
+
+    def get_settled_by(self, obj: Invoice) -> str | None:
+        """Which gateway confirmed it — or whether a human did.
+
+        Worth surfacing: an invoice settled by hand and one confirmed by a
+        provider are the same to the domain but very different to whoever is
+        reconciling a bank statement.
+        """
+        paid = self._paid(obj)
+        return paid[0].gateway if paid else None
+
+
+class OpsPlanSerializer(serializers.ModelSerializer):
+    subscriber_count = serializers.IntegerField(read_only=True, required=False)
+    price_display = serializers.SerializerMethodField()
+    seat_price_display = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Plan
+        fields = [
+            "id",
+            "code",
+            "name",
+            "description",
+            "currency",
+            "price",
+            "price_display",
+            "seat_price",
+            "seat_price_display",
+            "included_seats",
+            "max_seats",
+            "period",
+            "trial_days",
+            "is_active",
+            "is_default",
+            "sort_order",
+            "subscriber_count",
+        ]
+        # `code`, `currency` and `period` are what existing invoices were
+        # priced against. Changing them would silently reinterpret history, so
+        # a new plan is the way to change them.
+        read_only_fields = ["id", "code", "currency", "period", "subscriber_count"]
+
+    def get_price_display(self, obj: Plan) -> str:
+        return format_minor(obj.price, obj.currency)
+
+    def get_seat_price_display(self, obj: Plan) -> str:
+        return format_minor(obj.seat_price, obj.currency)
+
+
+class OpsWebhookEventSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(
+        source="payment.invoice.number", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = WebhookEvent
+        fields = [
+            "id",
+            "gateway",
+            "event_id",
+            "event_type",
+            "status",
+            "error",
+            "invoice_number",
+            "processed_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+# --- responses that are not a model ----------------------------------------
+
+
+class MoneyBucketSerializer(serializers.Serializer):
+    month = serializers.CharField(read_only=True)
+    collected = MoneySerializer(many=True, read_only=True)
+
+
+class AttentionSerializer(serializers.Serializer):
+    overdue_invoices = serializers.IntegerField(read_only=True)
+    past_due_subscriptions = serializers.IntegerField(read_only=True)
+    expiring_within_7_days = serializers.IntegerField(read_only=True)
+    trials_ending_within_7_days = serializers.IntegerField(read_only=True)
+    failed_webhooks = serializers.IntegerField(read_only=True)
+
+
+class OverviewSerializer(serializers.Serializer):
+    """The landing screen. Every money field is a list, one entry per currency."""
+
+    generated_at = serializers.DateTimeField(read_only=True)
+    mrr = MoneySerializer(many=True, read_only=True)
+    outstanding = MoneySerializer(many=True, read_only=True)
+    collected_this_month = MoneySerializer(many=True, read_only=True)
+    subscriptions = serializers.DictField(read_only=True)
+    seats = serializers.DictField(read_only=True)
+    teams = serializers.DictField(read_only=True)
+    attention = AttentionSerializer(read_only=True)
+
+
+class SettleInvoiceSerializer(serializers.Serializer):
+    """Confirming money that arrived somewhere this API cannot see."""
+
+    reference = serializers.CharField(
+        max_length=120,
+        required=False,
+        allow_blank=True,
+        help_text="The bank reference or receipt number, for reconciliation.",
+    )
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True)

@@ -189,6 +189,37 @@ Or select the invoice in the admin and use **Mark as paid** — same code path,
 same idempotency, recorded with an `admin:` reference so it is never later
 mistaken for a gateway confirmation.
 
+## The operator console
+
+`apps/ops` is the staff-only side — the API the `/ops` screens in the frontend
+are built on. It **sits alongside the Django admin**, not instead of it: daily
+work lives here, while rare and destructive things (deleting rows, fixing data
+by hand, granting permissions) stay in the admin, which does not depend on this
+code being right.
+
+`IsAdminUser` is declared on a base class rather than per view, so a new
+endpoint added to that module is staff-only by default — forgetting to say so
+cannot quietly expose every customer's billing. `is_staff` is now returned by
+`/auth/me/` (read-only) so a client can decide whether to offer the console at
+all; every endpoint re-checks it.
+
+Two rules shape the numbers:
+
+- **Currencies are never added together.** There is no exchange rate in this
+  system, and inventing one would turn a reporting screen into a source of wrong
+  figures. Every total is reported per currency.
+- **Recurring revenue counts only what recurs.** A yearly licence is divided by
+  twelve rather than landing in the month it was paid; a lifetime licence
+  contributes nothing, or a one-off would overstate the business every month
+  thereafter.
+
+Reads are generous, writes are few: settle an invoice, void one, edit a price.
+Settling goes through the same `mark_invoice_paid` a gateway callback does — the
+same grant, the same locking, the same idempotency — and records who confirmed
+it against which bank reference. Changing a price never touches an existing
+subscription, so `code`, `currency` and `period` are read-only: an invoice was
+priced against them, and changing one would silently restate history.
+
 ## Layout
 
 ```
@@ -202,7 +233,7 @@ apps/
   telegram/         # bot client, update handlers, webhook, tg_* commands
   teams/            # Team, Membership, Invite, capability table
   billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
-tests/              # 134 tests
+tests/              # 196 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -266,6 +297,12 @@ python manage.py tg_poll
 | GET | `/api/v1/billing/teams/<id>/invoices/` | leader | Invoices, newest first |
 | POST | `/api/v1/billing/teams/<id>/invoices/<id>/checkout/` | leader | How to pay an open invoice |
 | POST | `/api/v1/billing/webhooks/<gateway>/` | signature | Payment gateway callback |
+| GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
+| GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
+| GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
+| POST | `/api/v1/ops/invoices/<id>/settle/` · `/void/` | **staff** | Confirm a payment · write one off |
+| GET/PATCH | `/api/v1/ops/plans/<code>/` | **staff** | The price list |
+| GET | `/api/v1/ops/webhooks/` | **staff** | The callback log |
 | GET | `/api/v1/health/` · `/ready/` | – | Liveness · readiness |
 | GET | `/api/schema/` · `/api/docs/` · `/api/redoc/` | – | OpenAPI · Swagger · ReDoc |
 
