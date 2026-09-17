@@ -82,6 +82,113 @@ These are the rules the handlers implement; each has a test.
   `TELEGRAM_WEBHOOK_SECRET` is unset. It always answers `200` on valid calls,
   because Telegram redelivers non-2xx updates indefinitely.
 
+## Billing and the paywall
+
+The product is sold per team. A leader buys a **licence** for the team, which
+covers `included_seats` people; everyone beyond that costs `seat_price` per
+period. Seats are **prepaid quota** — adding a member with no seat free is
+refused with `402`, not billed after the fact — which is what makes it settleable
+through providers that only understand a single fixed-amount charge.
+
+### How a purchase moves
+
+```
+subscribe / buy seats / renew   ->  Invoice (open)  +  Checkout
+                                          |
+                        gateway webhook (signed)  ->  Payment (paid)
+                                          |
+                                    apply_invoice()
+                                          |
+                        Subscription: status, seats, period_end
+```
+
+Nothing is granted when the buy endpoint returns. The invoice records *what
+paying it will do* (`seats_delta`, `period_months`), and only a confirmed
+payment applies it. That means the gate opens in exactly one place, and it
+opens the same way whether a gateway confirmed the money or someone ticked
+"mark as paid" in the admin.
+
+`Invoice.applied_at` is the idempotency guard: a redelivered webhook, a double
+callback and a hand-settled invoice all land in `apply_invoice`, and only the
+first one moves anything.
+
+### What is enforced
+
+- **A team with no usable subscription cannot write anything.** Reads stay open,
+  deliberately — a walled team must still be able to see its own invoice and pay
+  it. (`HasActiveSubscription`, and `assert_team_active` underneath it.)
+- **The seat quota is checked in the service layer**, not just the view, so every
+  path onto a team goes through it.
+- **A pending invite reserves a seat.** Otherwise a five-seat team could invite
+  fifty numbers and have them all land the moment their owners signed in.
+- **Underpayment never opens the gate.** A callback settling less than the
+  invoice total is refused and recorded; there is no partly-paid invoice.
+- **Webhooks fail closed.** Unsigned, missigned, stale (older than
+  `BILLING_WEBHOOK_TOLERANCE`) or arriving with no `BILLING_WEBHOOK_SECRET`
+  configured — all refused before the domain sees them.
+- **Redelivery is a no-op.** `(gateway, event_id)` is unique; a repeat is
+  answered from the stored event.
+- **`BILLING_ENFORCED` fails closed.** With it on and no plans seeded, no team
+  can do anything. Seeding the price list is a required step, not an optional
+  one.
+- **A refund does not claw seats back.** It is logged for a human, because
+  dropping people off a team mid-shift is not a thing to do automatically.
+
+### Setup
+
+```bash
+python manage.py migrate
+python manage.py billing_seed_plans     # required: the wall fails closed
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # -> BILLING_WEBHOOK_SECRET
+```
+
+Then edit the prices in the admin. Run `python manage.py billing_sweep` from
+cron (hourly or nightly) to keep stored statuses agreeing with the clock —
+access is already correct without it, but reports and the admin are not.
+
+### Adding a real gateway
+
+One class and one line. `apps/billing/gateways/base.py` defines the whole
+contract: turn an invoice into something payable, authenticate and normalise a
+callback, and shape the acknowledgement that provider expects. Everything after
+that — matching the invoice, recording the payment, granting seats — is
+provider-independent.
+
+```python
+# apps/billing/gateways/payme.py
+class PaymeGateway(BaseGateway):
+    code = "payme"
+    def create_checkout(self, invoice, *, return_url=""): ...
+    def parse_event(self, request): ...        # raises WebhookAuthError
+    def ack(self, event, outcome): ...         # JSON-RPC result envelope
+
+# config/settings/base.py
+BILLING_GATEWAYS = {
+    "manual": "apps.billing.gateways.manual.ManualGateway",
+    "payme": "apps.billing.gateways.payme.PaymeGateway",
+}
+```
+
+The registry key is the webhook URL segment, so
+`/api/v1/billing/webhooks/payme/` starts working with no new route and no
+migration. The shipped `manual` gateway settles out of band (bank transfer, cash
+office) through a signed callback, so the signature check, event storage,
+idempotency and seat grant are all exercised from day one.
+
+### Settling a manual payment
+
+`billing_sign` builds the signed request with the same function the gateway
+verifies with, so nobody has to sign by hand:
+
+```bash
+python manage.py billing_sign INV-202609-00001
+# prints a ready-to-run curl; the signature covers the exact bytes
+```
+
+Or select the invoice in the admin and use **Mark as paid** — same code path,
+same idempotency, recorded with an `admin:` reference so it is never later
+mistaken for a gateway confirmation.
+
 ## Layout
 
 ```
@@ -93,7 +200,9 @@ apps/
   core/             # base models, pagination, error envelope, phone, QR, health
   users/            # User, PhoneLoginSession, services.py, auth endpoints
   telegram/         # bot client, update handlers, webhook, tg_* commands
-tests/              # 46 tests
+  teams/            # Team, Membership, Invite, capability table
+  billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
+tests/              # 134 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -148,6 +257,15 @@ python manage.py tg_poll
 | GET/PATCH | `/api/v1/auth/me/` | Bearer | Own profile |
 | POST | `/api/v1/auth/password/set/` | Bearer | Set or change password |
 | POST | `/api/v1/telegram/webhook/<secret>/` | secret | Telegram updates |
+| GET | `/api/v1/billing/plans/` | Bearer | The price list |
+| GET | `/api/v1/billing/teams/<id>/entitlement/` | member | May this team use the product? |
+| GET/POST/DELETE | `/api/v1/billing/teams/<id>/subscription/` | leader | Read · buy a licence · cancel |
+| POST | `/api/v1/billing/teams/<id>/subscription/seats/` | leader | Buy more seats |
+| POST | `/api/v1/billing/teams/<id>/subscription/renew/` | leader | Invoice the next period |
+| POST | `/api/v1/billing/teams/<id>/subscription/resume/` | leader | Undo a pending cancellation |
+| GET | `/api/v1/billing/teams/<id>/invoices/` | leader | Invoices, newest first |
+| POST | `/api/v1/billing/teams/<id>/invoices/<id>/checkout/` | leader | How to pay an open invoice |
+| POST | `/api/v1/billing/webhooks/<gateway>/` | signature | Payment gateway callback |
 | GET | `/api/v1/health/` · `/ready/` | – | Liveness · readiness |
 | GET | `/api/schema/` · `/api/docs/` · `/api/redoc/` | – | OpenAPI · Swagger · ReDoc |
 
@@ -239,6 +357,18 @@ docker compose up --build       # api on :8000, postgres on :5432
   per-process. Point `CACHES` at Redis before running more than one worker, or
   the per-IP limit is multiplied by your worker count. The per-phone DB limit is
   unaffected.
+- **Seed the price list before going live.** `BILLING_ENFORCED` defaults to on
+  and fails closed, so a deployment with no plans is a deployment where no team
+  can do anything. `python manage.py billing_seed_plans`, then set the real
+  prices in the admin.
+- `BILLING_WEBHOOK_SECRET` is what stands between the internet and a free
+  licence. Unset, the webhook refuses everything — which is correct, but means
+  no payment can ever be confirmed. Rotating it invalidates any callback already
+  in flight.
+- Run `billing_sweep` from cron. Access is correct without it; the admin and any
+  report are not.
+- Money is stored as integer minor units everywhere (`apps/billing/money.py`).
+  Nothing in the billing path touches a float.
 - `ATOMIC_REQUESTS = True` wraps each request in a transaction.
 - Prune spent sessions periodically, e.g.
   `PhoneLoginSession.objects.filter(expires_at__lt=now - timedelta(days=7)).delete()`.

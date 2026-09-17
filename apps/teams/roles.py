@@ -35,6 +35,11 @@ MEMBER_SET_ROLE = "member.set_role"
 INVITE_VIEW = "invite.view"
 INVITE_REVOKE = "invite.revoke"
 
+# Money. Only the leader ever sees prices, invoices or payment state — a member
+# has no business knowing what the company pays, and no way to spend it.
+BILLING_VIEW = "billing.view"
+BILLING_MANAGE = "billing.manage"
+
 ALL_CAPABILITIES = frozenset(
     {
         TEAM_VIEW,
@@ -47,6 +52,8 @@ ALL_CAPABILITIES = frozenset(
         MEMBER_SET_ROLE,
         INVITE_VIEW,
         INVITE_REVOKE,
+        BILLING_VIEW,
+        BILLING_MANAGE,
     }
 )
 

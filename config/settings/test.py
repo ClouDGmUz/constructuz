@@ -24,3 +24,11 @@ TELEGRAM_BOT_USERNAME = "test_login_bot"
 TELEGRAM_WEBHOOK_SECRET = "test-webhook-secret"  # noqa: S105
 TELEGRAM_REQUIRE_SECRET_HEADER = True
 DEFAULT_PHONE_REGION = "UZ"
+
+# The paywall is off by default here so that tests of everything else do not
+# have to seed a price list. The billing tests turn it back on explicitly with
+# `override_settings(BILLING_ENFORCED=True)`, which is also the only honest way
+# to test a wall — a suite that never runs with it on proves nothing about it.
+BILLING_ENFORCED = False
+BILLING_WEBHOOK_SECRET = "test-billing-secret"  # noqa: S105 - not a real credential
+BILLING_GRACE_DAYS = 3
