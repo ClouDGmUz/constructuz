@@ -44,6 +44,7 @@ from .serializers import (
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
     OpsUserSerializer,
+    OpsUserUpdateSerializer,
     OpsWebhookEventSerializer,
     OverviewSerializer,
     ProvisionAccountSerializer,
@@ -300,13 +301,19 @@ class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
 
 
 @extend_schema(tags=["ops"])
-class OpsUserViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+class OpsUserViewSet(
+    StaffOnly,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
     """Every account on the deployment, customer and staff alike.
 
-    Read-only, and deliberately so. This answers the first question of most
-    support calls — whose account is this, and which team does it belong to —
-    without becoming a way to grant staff or reset a password. Those stay in the
-    Django admin, which does not depend on this console being right.
+    An operator may correct a name or email and switch an account off when a
+    customer leaves. They may not change a phone — it is the account's identity
+    — nor grant staff: handing out the console stays in the Django admin, where
+    it is recorded, rather than becoming a button here.
     """
 
     serializer_class = OpsUserSerializer
@@ -320,6 +327,38 @@ class OpsUserViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
             return User.objects.none()
         # The teams column is a query per row without this.
         return User.objects.prefetch_related("memberships__team")
+
+    def get_serializer_class(self):
+        if self.request.method == "PATCH":
+            return OpsUserUpdateSerializer
+        return OpsUserSerializer
+
+    def update(self, request, *args, **kwargs):
+        user = self.get_object()
+        # An operator switching themselves off would lock the door behind them,
+        # and on a one-operator deployment there is nobody left to undo it.
+        if user == request.user and request.data.get("is_active") in (
+            False,
+            "false",
+            "False",
+            0,
+            "0",
+        ):
+            return Response(
+                {
+                    "error": {
+                        "code": "cannot_deactivate_self",
+                        "message": "You cannot deactivate your own account.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        super().update(request, *args, **kwargs)
+        # Answer with the read serializer, teams and all, so a caller that
+        # wanted the whole record gets it rather than the four fields it sent.
+        return Response(OpsUserSerializer(user).data)
 
 
 @extend_schema(tags=["ops"])

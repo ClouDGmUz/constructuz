@@ -8,12 +8,15 @@ operator can never leak into a tenant's response by accident.
 
 from __future__ import annotations
 
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.money import format_minor
 from apps.core.serializers import PhoneField
 from apps.users.serializers import UserSerializer
+
+User = get_user_model()
 
 
 class MoneySerializer(serializers.Serializer):
@@ -307,3 +310,17 @@ class OpsUserSerializer(UserSerializer):
             }
             for membership in obj.memberships.all()
         ]
+
+
+class OpsUserUpdateSerializer(serializers.ModelSerializer):
+    """What an operator may change about an account.
+
+    Name, email, and whether it is active. Phone is the account's identity and
+    is not editable here, and `is_staff` is deliberately absent: granting
+    operator access stays in the Django admin, where it is recorded. Editing a
+    customer's name is support; handing out the console is not.
+    """
+
+    class Meta:
+        model = User
+        fields = ["first_name", "last_name", "email", "is_active"]

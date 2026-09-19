@@ -483,6 +483,74 @@ def test_listing_users_does_not_scale_its_queries_with_rows(
         assert body["count"] == 10
 
 
+def test_an_operator_can_correct_a_name_and_email(ops_client, user):
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[user.pk]),
+        {"first_name": "Fixed", "last_name": "Name", "email": "fixed@example.uz"},
+    )
+
+    assert response.status_code == 200, response.data
+    user.refresh_from_db()
+    assert (user.first_name, user.last_name, user.email) == (
+        "Fixed",
+        "Name",
+        "fixed@example.uz",
+    )
+    # The response is the read shape, teams included, not just the fields sent.
+    assert "teams" in response.data
+
+
+def test_an_operator_can_switch_an_account_off_and_on(ops_client, user):
+    url = reverse("ops:user-detail", args=[user.pk])
+
+    assert ops_client.patch(url, {"is_active": False}).status_code == 200
+    user.refresh_from_db()
+    assert user.is_active is False
+
+    assert ops_client.patch(url, {"is_active": True}).status_code == 200
+    user.refresh_from_db()
+    assert user.is_active is True
+
+
+def test_an_operator_cannot_deactivate_themselves(ops_client, staff):
+    """Switching yourself off locks the door with the key inside, and on a
+    one-operator deployment there is nobody left to undo it."""
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[staff.pk]), {"is_active": False}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "cannot_deactivate_self"
+    staff.refresh_from_db()
+    assert staff.is_active is True
+
+
+def test_phone_and_staff_are_not_editable_from_the_console(ops_client, user):
+    """Phone is the account's identity; handing out the console stays in the
+    Django admin, where it is recorded."""
+    before = user.phone
+
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[user.pk]),
+        {"phone": "+998900009999", "is_staff": True},
+    )
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.phone == before
+    assert user.is_staff is False
+
+
+def test_a_normal_user_cannot_edit_an_account(auth_client, user, staff):
+    response = auth_client.patch(
+        reverse("ops:user-detail", args=[user.pk]), {"first_name": "Nope"}
+    )
+
+    assert response.status_code == 403
+    user.refresh_from_db()
+    assert user.first_name != "Nope"
+
+
 # --- the metric functions themselves ---------------------------------------
 
 

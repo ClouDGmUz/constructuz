@@ -34,7 +34,7 @@ plan_detail = OpsPlanViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
 user_list = OpsUserViewSet.as_view({"get": "list"})
-user_detail = OpsUserViewSet.as_view({"get": "retrieve"})
+user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
