@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
@@ -35,11 +34,10 @@ from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEve
 from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
 from apps.onboarding.models import AccessRequest
 from apps.teams.models import Membership
-from apps.teams.roles import Role
-from apps.teams.services import create_team
 
 from . import metrics, services
 from .serializers import (
+    ApproveAccessRequestSerializer,
     ChangePlanSerializer,
     ExtendPeriodSerializer,
     MoneyBucketSerializer,
@@ -73,6 +71,16 @@ def _error(exc: BillingError) -> Response:
         {"error": {"code": exc.code, "message": str(exc), "details": {}}},
         status=getattr(exc, "http_status", status.HTTP_400_BAD_REQUEST),
     )
+
+
+def _already_reviewed(application: AccessRequest) -> dict:
+    return {
+        "error": {
+            "code": "already_reviewed",
+            "message": f"This request is already {application.status}.",
+            "details": {},
+        }
+    }
 
 
 @extend_schema(tags=["ops"])
@@ -436,6 +444,61 @@ class OpsAccessRequestViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
             return AccessRequest.objects.none()
         return AccessRequest.objects.all()
 
+    @extend_schema(
+        request=ApproveAccessRequestSerializer,
+        responses={200: OpsAccessRequestSerializer},
+        description=(
+            "Put the applicant on the product: create their account and team, then "
+            "mark the request approved. The company and name may be corrected first; "
+            "the phone is the one Telegram proved."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        application = self.get_object()
+        if application.status != AccessRequest.Status.PENDING:
+            return Response(_already_reviewed(application), status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = ApproveAccessRequestSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            user, team, created = services.provision_account(
+                phone=application.phone,
+                company_name=data.get("company_name") or application.company_name,
+                first_name=data.get("first_name") or application.first_name,
+                last_name=data.get("last_name") or application.last_name,
+                description=data.get("description", ""),
+                actor=request.user,
+            )
+        except services.ProvisionError as exc:
+            return _error(exc)
+
+        application.approve()
+        return Response(
+            {
+                **OpsAccessRequestSerializer(application).data,
+                "provisioned": ProvisionedAccountSerializer(
+                    {"user": user, "team": {"id": team.id, "name": team.name}, "user_created": created}
+                ).data,
+            }
+        )
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsAccessRequestSerializer},
+        description="Mark an application rejected. It leaves the pending queue.",
+    )
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        application = self.get_object()
+        if application.status != AccessRequest.Status.PENDING:
+            return Response(_already_reviewed(application), status=status.HTTP_400_BAD_REQUEST)
+
+        application.reject()
+        return Response(OpsAccessRequestSerializer(application).data)
+
 
 @extend_schema(tags=["ops"])
 class OpsUserViewSet(
@@ -530,47 +593,18 @@ class ProvisionAccountView(StaffOnly, APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        phone = data["phone"]
-        user = User.objects.filter(phone=phone).first()
-
-        if user is not None and Membership.objects.filter(user=user, role=Role.LEADER).exists():
-            return Response(
-                {
-                    "error": {
-                        "code": "already_leads_a_team",
-                        "message": "That number already leads a team.",
-                        "details": {},
-                    }
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
-
-        with transaction.atomic():
-            created = user is None
-            if created:
-                # No password: this account signs in through Telegram, and a
-                # password nobody set is a password nobody can lose.
-                user = User.objects.create(
-                    phone=phone,
-                    first_name=data.get("first_name", ""),
-                    last_name=data.get("last_name", ""),
-                )
-                user.set_unusable_password()
-                user.save(update_fields=["password"])
-            elif data.get("first_name") or data.get("last_name"):
-                user.first_name = data.get("first_name") or user.first_name
-                user.last_name = data.get("last_name") or user.last_name
-                user.save(update_fields=["first_name", "last_name"])
-
-            team = create_team(
-                name=data["company_name"],
-                created_by=user,
+        try:
+            user, team, created = services.provision_account(
+                phone=data["phone"],
+                company_name=data["company_name"],
+                first_name=data.get("first_name", ""),
+                last_name=data.get("last_name", ""),
                 description=data.get("description", ""),
+                actor=request.user,
             )
+        except services.ProvisionError as exc:
+            return _error(exc)
 
-        logger.info(
-            "Provisioned %s for %s (new account: %s)", team.name, user.phone, created
-        )
         return Response(
             ProvisionedAccountSerializer(
                 {"user": user, "team": {"id": team.id, "name": team.name}, "user_created": created}

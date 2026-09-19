@@ -44,6 +44,8 @@ user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 
 access_request_list = OpsAccessRequestViewSet.as_view({"get": "list"})
 access_request_detail = OpsAccessRequestViewSet.as_view({"get": "retrieve"})
+access_request_approve = OpsAccessRequestViewSet.as_view({"post": "approve"})
+access_request_reject = OpsAccessRequestViewSet.as_view({"post": "reject"})
 
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
@@ -76,4 +78,14 @@ urlpatterns = [
     path("users/<uuid:pk>/", user_detail, name="user-detail"),
     path("requests/", access_request_list, name="access-request-list"),
     path("requests/<uuid:pk>/", access_request_detail, name="access-request-detail"),
+    path(
+        "requests/<uuid:pk>/approve/",
+        access_request_approve,
+        name="access-request-approve",
+    ),
+    path(
+        "requests/<uuid:pk>/reject/",
+        access_request_reject,
+        name="access-request-reject",
+    ),
 ]
