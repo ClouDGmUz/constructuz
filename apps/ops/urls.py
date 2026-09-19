@@ -39,7 +39,7 @@ plan_detail = OpsPlanViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 
 webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
-user_list = OpsUserViewSet.as_view({"get": "list"})
+user_list = OpsUserViewSet.as_view({"get": "list", "post": "create"})
 user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 
 access_request_list = OpsAccessRequestViewSet.as_view({"get": "list"})

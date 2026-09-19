@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.billing.models import Plan, Subscription, add_months
@@ -220,3 +220,53 @@ def provision_account(
         _actor_id(actor),
     )
     return user, team, created
+
+
+@transaction.atomic
+def create_user_account(
+    *,
+    phone: str,
+    first_name: str = "",
+    last_name: str = "",
+    email: str | None = None,
+    actor=None,
+):
+    """Add an account by hand. No company, no team, no password.
+
+    The console's own way onto the product, and deliberately not provisioning:
+    an account and a company are different things, and adding somebody so a
+    support call can find them should not require inventing a team for them to
+    lead. The account works the moment its owner confirms the number in
+    Telegram; a crew's leader can then put them on it through the usual invite.
+
+    A password is never set — the login is Telegram, and a password nobody chose
+    is a password nobody can lose.
+    """
+    if User.objects.filter(phone=phone).exists():
+        raise ProvisionError(
+            "An account with that number already exists.",
+            code="phone_taken",
+            http_status=409,
+        )
+    if email and User.objects.filter(email=email).exists():
+        raise ProvisionError(
+            "Another account already uses that email.",
+            code="email_taken",
+            http_status=409,
+        )
+
+    user = User(phone=phone, first_name=first_name, last_name=last_name, email=email or None)
+    user.set_unusable_password()
+    try:
+        user.save()
+    except IntegrityError as exc:
+        # The unique indexes decide under a race; this only keeps the refusal
+        # readable instead of a 500.
+        raise ProvisionError(
+            "An account with that number already exists.",
+            code="phone_taken",
+            http_status=409,
+        ) from exc
+
+    logger.info("Created account %s by %s", user.phone, _actor_id(actor))
+    return user

@@ -692,6 +692,60 @@ def test_a_normal_user_cannot_edit_an_account(auth_client, user, staff):
     assert user.first_name != "Nope"
 
 
+def test_an_operator_can_add_an_account_by_hand(ops_client):
+    response = ops_client.post(
+        reverse("ops:user-list"),
+        {
+            "phone": "90 123 45 67",
+            "first_name": "Aziz",
+            "last_name": "Karimov",
+            "email": "aziz@example.uz",
+        },
+    )
+
+    assert response.status_code == 201, response.data
+    user = User.objects.get(phone="+998901234567")  # normalised on the way in
+    assert (user.first_name, user.last_name, user.email) == (
+        "Aziz",
+        "Karimov",
+        "aziz@example.uz",
+    )
+    # Telegram-only, exactly like a provisioned account: a password nobody set
+    # is a password nobody can lose.
+    assert user.has_usable_password() is False
+    assert user.telegram_id is None
+    # It comes with no team, and the read shape says so.
+    assert response.data["teams"] == []
+
+
+def test_adding_an_account_refuses_a_number_already_in_use(ops_client, user):
+    response = ops_client.post(reverse("ops:user-list"), {"phone": user.phone})
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "phone_taken"
+    assert User.objects.filter(phone=user.phone).count() == 1
+
+
+def test_adding_an_account_refuses_an_email_already_in_use(ops_client, user):
+    user.email = "taken@example.uz"
+    user.save(update_fields=["email"])
+
+    response = ops_client.post(
+        reverse("ops:user-list"), {"phone": "+998901112233", "email": "taken@example.uz"}
+    )
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "email_taken"
+    assert not User.objects.filter(phone="+998901112233").exists()
+
+
+def test_a_normal_user_cannot_add_an_account(auth_client):
+    response = auth_client.post(reverse("ops:user-list"), {"phone": "+998901112233"})
+
+    assert response.status_code == 403
+    assert not User.objects.filter(phone="+998901112233").exists()
+
+
 # --- access requests -------------------------------------------------------
 
 

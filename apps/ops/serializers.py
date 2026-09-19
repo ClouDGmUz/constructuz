@@ -384,3 +384,23 @@ class OpsUserUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["first_name", "last_name", "email", "is_active"]
+
+
+class OpsUserCreateSerializer(serializers.Serializer):
+    """What an operator types to add an account by hand.
+
+    No company and no team: an account and a company are different things, and
+    adding somebody so a call can find them should not require inventing one.
+    No password either — the login is Telegram. `is_staff` is absent for the
+    same reason it is everywhere else here: the console is granted in the Django
+    admin, where it is recorded.
+    """
+
+    phone = PhoneField(max_length=20, help_text="The number they sign in with, in any format.")
+    first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    email = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
+
+    def validate_email(self, value):
+        # An empty box means "no address", not an address of "".
+        return value or None
