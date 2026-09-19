@@ -1,0 +1,254 @@
+"""Clients as a spreadsheet: export, the blank template, and import."""
+
+from io import BytesIO
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from django.urls import reverse
+from openpyxl import Workbook, load_workbook
+
+from apps.crm.excel import COLUMNS, FIELDS, HEADERS, XLSX_CONTENT_TYPE
+from apps.crm.models import Client
+from apps.crm.services import create_client
+from apps.teams.roles import Role
+from apps.teams.services import add_member_by_phone, create_team
+
+User = get_user_model()
+pytestmark = pytest.mark.django_db
+
+LEADER_PHONE = "+998901112233"
+MEMBER_PHONE = "+998902223344"
+OUTSIDER_PHONE = "+998903334455"
+
+ENFORCED = override_settings(BILLING_ENFORCED=True)
+
+
+@pytest.fixture
+def leader(db):
+    return User.objects.create_user(phone=LEADER_PHONE, first_name="Lead")
+
+
+@pytest.fixture
+def member(db):
+    return User.objects.create_user(phone=MEMBER_PHONE, first_name="Mem")
+
+
+@pytest.fixture
+def outsider(db):
+    return User.objects.create_user(phone=OUTSIDER_PHONE, first_name="Out")
+
+
+@pytest.fixture
+def team(leader, member):
+    team = create_team(name="Brigade 7", created_by=leader)
+    add_member_by_phone(team=team, phone=MEMBER_PHONE, role=Role.MEMBER, actor=leader)
+    return team
+
+
+@pytest.fixture
+def other_team(outsider):
+    return create_team(name="Rivals", created_by=outsider)
+
+
+def auth(api_client, user):
+    api_client.force_authenticate(user=user)
+    return api_client
+
+
+def export_url(team):
+    return reverse("crm:client-export", kwargs={"team_pk": team.pk})
+
+
+def import_url(team):
+    return reverse("crm:client-import", kwargs={"team_pk": team.pk})
+
+
+def template_url(team):
+    return reverse("crm:client-template", kwargs={"team_pk": team.pk})
+
+
+def workbook_bytes(rows) -> bytes:
+    """A sheet shaped like the template, from ``{field: value}`` rows."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Clients"
+    sheet.append(list(HEADERS))
+    for row in rows:
+        sheet.append([row.get(field, "") for _, field in COLUMNS])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def upload(content: bytes, name: str = "clients.xlsx") -> SimpleUploadedFile:
+    return SimpleUploadedFile(name, content, content_type=XLSX_CONTENT_TYPE)
+
+
+def rows_of(response) -> list[list]:
+    sheet = load_workbook(BytesIO(response.content), data_only=True).active
+    return [list(row) for row in sheet.iter_rows(values_only=True)]
+
+
+# --- export -----------------------------------------------------------------
+
+
+def test_export_is_a_workbook_of_the_list(api_client, team, leader, member):
+    create_client(team=team, actor=leader, name="Alisher Qurilish", phone="+998911112233")
+    create_client(
+        team=team,
+        actor=leader,
+        name="Bek Qurilish",
+        phone="+998911112244",
+        external_ref="EXT-2",
+        owner=member,
+    )
+
+    response = auth(api_client, leader).get(export_url(team))
+
+    assert response.status_code == 200
+    assert response["Content-Type"] == XLSX_CONTENT_TYPE
+    assert "clients.xlsx" in response["Content-Disposition"]
+
+    rows = rows_of(response)
+    assert rows[0] == list(HEADERS)
+    assert [row[0] for row in rows[1:]] == ["Alisher Qurilish", "Bek Qurilish"]
+    assert rows[2][FIELDS.index("owner_phone")] == MEMBER_PHONE
+
+
+def test_export_honours_the_list_filters(api_client, team, leader):
+    create_client(team=team, actor=leader, name="A Lead", status="lead")
+    create_client(team=team, actor=leader, name="An Active", status="active")
+
+    response = auth(api_client, leader).get(export_url(team), {"status": "active"})
+
+    assert [row[0] for row in rows_of(response)[1:]] == ["An Active"]
+
+
+def test_an_unpaid_team_can_still_export(api_client, team, leader):
+    create_client(team=team, actor=leader, name="Alisher")
+
+    with override_settings(BILLING_ENFORCED=True):
+        response = auth(api_client, leader).get(export_url(team))
+    assert response.status_code == 200
+
+
+def test_export_is_scoped_to_the_caller_team(api_client, team, outsider):
+    assert auth(api_client, outsider).get(export_url(team)).status_code == 404
+
+
+# --- template ---------------------------------------------------------------
+
+
+def test_the_template_has_the_headers_import_expects(api_client, team, leader):
+    response = auth(api_client, leader).get(template_url(team))
+
+    assert response.status_code == 200
+    assert response["Content-Type"] == XLSX_CONTENT_TYPE
+    assert rows_of(response)[0] == list(HEADERS)
+
+
+# --- import -----------------------------------------------------------------
+
+
+def test_import_creates_clients(api_client, team, leader):
+    content = workbook_bytes(
+        [
+            {"name": "Nurafshon Qurilish", "kind": "company", "phone": "90 111 22 33"},
+            {"name": "Aziz", "kind": "individual", "external_ref": "EXT-9"},
+        ]
+    )
+
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(content)}, format="multipart"
+    )
+
+    assert response.status_code == 200
+    assert response.data["created"] == 2
+    assert response.data["updated"] == 0
+    assert response.data["errors"] == []
+
+    nurafshon = Client.objects.get(team=team, name="Nurafshon Qurilish")
+    assert nurafshon.phone == "+998901112233"  # normalised on the way in
+
+
+def test_import_updates_a_client_matched_by_reference(api_client, team, leader):
+    client = create_client(team=team, actor=leader, name="Old name", external_ref="EXT-1")
+    content = workbook_bytes([{"name": "New name", "external_ref": "EXT-1"}])
+
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(content)}, format="multipart"
+    )
+
+    assert response.data == {"created": 0, "updated": 1, "errors": []}
+    client.refresh_from_db()
+    assert client.name == "New name"
+
+
+def test_a_bad_row_is_reported_and_the_rest_still_lands(api_client, team, leader):
+    content = workbook_bytes(
+        [
+            {"name": "Good", "phone": "+998911112233"},
+            {"name": "Bad kind", "kind": "not-a-kind"},
+        ]
+    )
+
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(content)}, format="multipart"
+    )
+
+    assert response.data["created"] == 1
+    assert len(response.data["errors"]) == 1
+    assert response.data["errors"][0]["row"] == 3
+    assert "not-a-kind" in response.data["errors"][0]["message"]
+    assert Client.objects.filter(team=team, name="Good").exists()
+
+
+def test_import_needs_a_file(api_client, team, leader):
+    response = auth(api_client, leader).post(import_url(team), {}, format="multipart")
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "file_required"
+
+
+def test_import_of_something_that_is_not_a_workbook_is_refused(api_client, team, leader):
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(b"not a workbook", "x.xlsx")}, format="multipart"
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "invalid_spreadsheet"
+
+
+def test_a_member_cannot_assign_an_owner_by_import(api_client, team, member):
+    content = workbook_bytes([{"name": "Owned", "owner_phone": LEADER_PHONE}])
+
+    response = auth(api_client, member).post(
+        import_url(team), {"file": upload(content)}, format="multipart"
+    )
+
+    assert response.data["created"] == 0
+    assert response.data["errors"][0]["message"].startswith("Your role")
+
+
+@ENFORCED
+def test_an_unpaid_team_cannot_import(api_client, team, leader):
+    content = workbook_bytes([{"name": "New lead"}])
+
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(content)}, format="multipart"
+    )
+
+    assert response.status_code == 402
+    assert response.data["error"]["code"] == "subscription_required"
+
+
+def test_import_is_scoped_to_the_caller_team(api_client, team, outsider):
+    response = auth(api_client, outsider).post(
+        import_url(team),
+        {"file": upload(workbook_bytes([{"name": "Sneaky"}]))},
+        format="multipart",
+    )
+
+    assert response.status_code == 404

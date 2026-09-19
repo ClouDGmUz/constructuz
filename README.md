@@ -314,6 +314,18 @@ GET /api/v1/teams/<team>/clients/?archived=true
 GET /api/v1/teams/<team>/clients/<client>/notes/
 ```
 
+### Spreadsheets
+
+`GET .../clients/export/` writes the list as an `.xlsx` and takes the same
+`?search=` and filters as the list, so a download is exactly the page the caller
+was looking at. `GET .../clients/template/` returns the blank workbook —
+header row, column order and dropdowns for the choice fields — and
+`POST .../clients/import/` (multipart `file`) reads it back. A row naming an
+`External ref` already on the team is **updated**; the rest are created, so a
+re-run corrects rather than duplicates. A bad row is reported with its line
+number and the rest of the file still lands. Import is a write and sits behind
+the paywall; export and the template are reads and do not.
+
 ## Client money: schedules and the ledger
 
 Two things live in `apps/crm/ledger.py`, and the line between them is the whole
@@ -493,6 +505,9 @@ python manage.py tg_poll
 | POST | `/api/v1/billing/teams/<id>/invoices/<id>/checkout/` | leader | How to pay an open invoice |
 | POST | `/api/v1/billing/webhooks/<gateway>/` | signature | Payment gateway callback |
 | GET/POST | `/api/v1/teams/<id>/clients/` | member | The client list · add a client |
+| GET | `/api/v1/teams/<id>/clients/export/` | member | The list as an `.xlsx`, filters included |
+| GET | `/api/v1/teams/<id>/clients/template/` | member | A blank import workbook |
+| POST | `/api/v1/teams/<id>/clients/import/` | member | Create/update clients from `.xlsx` |
 | GET/PATCH/DELETE | `/api/v1/teams/<id>/clients/<id>/` | member | Read · edit · archive |
 | POST | `/api/v1/teams/<id>/clients/<id>/restore/` | leader | Bring an archived client back |
 | POST | `/api/v1/teams/<id>/clients/<id>/assign/` | leader | Hand the relationship to a member |

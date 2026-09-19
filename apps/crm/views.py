@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from django.contrib.auth import get_user_model
 from django.db.models import Count, Max, Prefetch
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status, viewsets
@@ -30,11 +31,20 @@ from apps.teams.roles import (
     CLIENT_VIEW,
 )
 
+from .excel import (
+    XLSX_CONTENT_TYPE,
+    SpreadsheetError,
+    client_template,
+    export_clients,
+    import_clients,
+)
 from .filters import ClientFilter
 from .models import Client, ClientContact, ClientNote
 from .serializers import (
     AssignOwnerSerializer,
     ClientContactSerializer,
+    ClientImportResultSerializer,
+    ClientImportSerializer,
     ClientNoteSerializer,
     ClientNoteWriteSerializer,
     ClientSerializer,
@@ -96,6 +106,9 @@ class TeamScopedViewSet(viewsets.ModelViewSet):
         self.check_object_permissions(self.request, team)
         return team
 
+    #: Actions whose queryset the filter backends narrow.
+    filter_actions = frozenset({"list"})
+
     def filter_queryset(self, queryset):
         """Apply the filter backends to listings only.
 
@@ -103,8 +116,9 @@ class TeamScopedViewSet(viewsets.ModelViewSet):
         mean the list's own defaults decide what a detail URL can find — an
         archived client would 404 on the endpoint that exists to bring it back.
         Filters shape a list; they have no business narrowing a lookup by id.
+        An action that exports a list opts back in through ``filter_actions``.
         """
-        if self.action != "list":
+        if self.action not in self.filter_actions:
             return queryset
         return super().filter_queryset(queryset)
 
@@ -126,6 +140,10 @@ class ClientViewSet(TeamScopedViewSet):
         "PATCH": CLIENT_EDIT,
         "DELETE": CLIENT_ARCHIVE,
     }
+
+    #: ``export`` returns a list, so it is narrowed by the same filters the list
+    #: is: downloading "the Yunusobod leads I can see" is the point of it.
+    filter_actions = frozenset({"list", "export"})
 
     # DELETE archives rather than destroys, and is left outside the wall along
     # with the reads: a lapsed team can still tidy and still read the list it
@@ -277,6 +295,84 @@ class ClientViewSet(TeamScopedViewSet):
         except CrmError as exc:
             return _error(exc, _status_for(exc))
         return Response(self._read(client))
+
+    # --- spreadsheets -----------------------------------------------------
+
+    @extend_schema(
+        responses={(200, XLSX_CONTENT_TYPE): bytes},
+        description=(
+            "The list as an .xlsx workbook. Takes the same filters, search and "
+            "ordering as the list itself, so a download is exactly the page the "
+            "caller was looking at. Reads are never behind the paywall."
+        ),
+    )
+    @action(detail=False, methods=["get"])
+    def export(self, request, team_pk=None):
+        self.required_capability = CLIENT_VIEW
+        clients = self.filter_queryset(self.get_queryset())
+        return _workbook_response(export_clients(clients), "clients.xlsx")
+
+    @extend_schema(
+        responses={(200, XLSX_CONTENT_TYPE): bytes},
+        description=(
+            "A blank workbook for import: the header row, the columns in the "
+            "order import expects, and dropdowns for the choice fields."
+        ),
+    )
+    @action(detail=False, methods=["get"])
+    def template(self, request, team_pk=None):
+        self.required_capability = CLIENT_VIEW
+        self.get_team()
+        return _workbook_response(client_template(), "clients-template.xlsx")
+
+    @extend_schema(
+        request=ClientImportSerializer,
+        responses={200: ClientImportResultSerializer},
+        description=(
+            "Create and update clients from an .xlsx workbook. Rows carrying an "
+            "'External ref' that already exists on this team are updated; the "
+            "rest are created. A bad row is reported by its line number and the "
+            "rest of the file still lands."
+        ),
+    )
+    @action(detail=False, methods=["post"], url_path="import")
+    def import_from_workbook(self, request, team_pk=None):
+        self.required_capability = CLIENT_CREATE
+        team = self.get_team()
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {
+                    "error": {
+                        "code": "file_required",
+                        "message": 'Attach the workbook as a file named "file".',
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            result = import_clients(team=team, actor=request.user, content=upload.read())
+        except SpreadsheetError as exc:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_spreadsheet",
+                        "message": str(exc),
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(result)
+
+
+def _workbook_response(content: bytes, filename: str) -> HttpResponse:
+    response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
 
 
 class ClientChildViewSet(TeamScopedViewSet):
