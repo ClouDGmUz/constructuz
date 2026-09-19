@@ -2,23 +2,13 @@
 
 from __future__ import annotations
 
-from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from apps.core.phone import normalize_phone
+from apps.core.serializers import PhoneField
 from apps.users.serializers import UserSerializer
 
 from .models import Invite, Membership, Team
 from .roles import ASSIGNABLE_ROLES, Role
-
-
-class PhoneField(serializers.CharField):
-    def to_internal_value(self, data):
-        value = super().to_internal_value(data)
-        try:
-            return normalize_phone(value)
-        except DjangoValidationError as exc:
-            raise serializers.ValidationError(exc.messages[0]) from exc
 
 
 class MembershipSerializer(serializers.ModelSerializer):

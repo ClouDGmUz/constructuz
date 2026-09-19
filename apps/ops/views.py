@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import logging
 
+from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
@@ -32,6 +34,8 @@ from rest_framework.views import APIView
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
 from apps.teams.models import Membership
+from apps.teams.roles import Role
+from apps.teams.services import create_team
 
 from . import metrics
 from .serializers import (
@@ -41,10 +45,14 @@ from .serializers import (
     OpsSubscriptionSerializer,
     OpsWebhookEventSerializer,
     OverviewSerializer,
+    ProvisionAccountSerializer,
+    ProvisionedAccountSerializer,
     SettleInvoiceSerializer,
 )
 
 logger = logging.getLogger(__name__)
+
+User = get_user_model()
 
 
 class StaffOnly:
@@ -288,3 +296,84 @@ class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return WebhookEvent.objects.none()
         return WebhookEvent.objects.select_related("payment", "payment__invoice")
+
+
+@extend_schema(tags=["ops"])
+class ProvisionAccountView(StaffOnly, APIView):
+    """Put a customer on the product: an account, a team, and a leader.
+
+    This is the only way in. Confirming a phone number in Telegram does not
+    create an account — the bot refuses a number nobody has provisioned — so
+    the product cannot be signed up for, only sold. That is the whole reason
+    this endpoint exists rather than a public registration form.
+
+    Two cases are both ordinary and both handled here:
+
+    - a number with no account at all: the account and the team are created
+      together, and the person is that team's leader
+    - a number that already has an account because somebody's leader invited
+      them onto a crew, and who is now being set up with a company of their
+      own: the existing account keeps its history and gains a second team
+
+    A number that already leads a team is refused. Two companies behind one
+    login is a support call nobody wants, and the operator almost certainly
+    meant a different number.
+    """
+
+    @extend_schema(
+        request=ProvisionAccountSerializer,
+        responses={201: ProvisionedAccountSerializer},
+        description="Create a customer's account and their team, with them as its leader.",
+    )
+    def post(self, request):
+        serializer = ProvisionAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        phone = data["phone"]
+        user = User.objects.filter(phone=phone).first()
+
+        if user is not None and Membership.objects.filter(user=user, role=Role.LEADER).exists():
+            return Response(
+                {
+                    "error": {
+                        "code": "already_leads_a_team",
+                        "message": "That number already leads a team.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        with transaction.atomic():
+            created = user is None
+            if created:
+                # No password: this account signs in through Telegram, and a
+                # password nobody set is a password nobody can lose.
+                user = User.objects.create(
+                    phone=phone,
+                    first_name=data.get("first_name", ""),
+                    last_name=data.get("last_name", ""),
+                )
+                user.set_unusable_password()
+                user.save(update_fields=["password"])
+            elif data.get("first_name") or data.get("last_name"):
+                user.first_name = data.get("first_name") or user.first_name
+                user.last_name = data.get("last_name") or user.last_name
+                user.save(update_fields=["first_name", "last_name"])
+
+            team = create_team(
+                name=data["company_name"],
+                created_by=user,
+                description=data.get("description", ""),
+            )
+
+        logger.info(
+            "Provisioned %s for %s (new account: %s)", team.name, user.phone, created
+        )
+        return Response(
+            ProvisionedAccountSerializer(
+                {"user": user, "team": {"id": team.id, "name": team.name}, "user_created": created}
+            ).data,
+            status=status.HTTP_201_CREATED,
+        )

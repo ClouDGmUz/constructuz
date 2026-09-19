@@ -53,7 +53,7 @@ def test_valid_update_is_dispatched(api_client, bot):
     bot.send_message.assert_called_once()
 
 
-def test_webhook_completes_a_login(api_client, bot):
+def test_webhook_completes_a_login(api_client, bot, user):
     started = api_client.post(reverse("users:phone-start"), {"phone": PHONE}).data
     session = PhoneLoginSession.objects.get(pk=started["session_id"])
 

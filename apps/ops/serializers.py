@@ -12,6 +12,8 @@ from rest_framework import serializers
 
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.money import format_minor
+from apps.core.serializers import PhoneField
+from apps.users.serializers import UserSerializer
 
 
 class MoneySerializer(serializers.Serializer):
@@ -251,3 +253,30 @@ class SettleInvoiceSerializer(serializers.Serializer):
         help_text="The bank reference or receipt number, for reconciliation.",
     )
     note = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+
+# --- provisioning ----------------------------------------------------------
+
+
+class ProvisionAccountSerializer(serializers.Serializer):
+    """What the supplier types to put a new customer on the product.
+
+    Two fields carry the whole thing: the number the person signs in with, and
+    the name of the company they run. Everything else about them arrives when
+    they first confirm that number in Telegram.
+    """
+
+    phone = PhoneField(max_length=20, help_text="The leader's own number, in any format.")
+    company_name = serializers.CharField(max_length=120)
+    first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+
+
+class ProvisionedAccountSerializer(serializers.Serializer):
+    """What was created, so the operator can read it back and pass it on."""
+
+    user = UserSerializer(read_only=True)
+    team = TeamStubSerializer(read_only=True)
+    #: False when the account already existed and was only given a team.
+    user_created = serializers.BooleanField(read_only=True)

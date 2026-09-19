@@ -17,6 +17,31 @@ No SMS provider, no per-message cost — Telegram vouches for the number.
 | Tests | pytest + pytest-django, 46 tests |
 | Lint | ruff + black |
 
+## How somebody gets on the product
+
+It is sold, not signed up for. There is no registration form and no endpoint
+behind one: an account exists because the supplier created it, or because a
+team leader held a place for that number.
+
+```bash
+# the supplier, from the operator console
+POST /api/v1/ops/accounts/    {"phone": "90 555 00 11", "company_name": "Nurafshon Qurilish"}
+# -> the account, the team, and that person leading it, in one transaction
+```
+
+Confirming a phone in Telegram proves who somebody is; it does not create
+anything. An unknown number is refused **in the bot**, after the person has
+already proved the number is theirs — refusing at the login form instead would
+turn it into a way to ask "is this company one of yours?" one number at a time.
+
+The one account created outside provisioning is an invited one: a leader has
+already decided that person belongs on their crew, and making them wait for a
+second person to act would strand somebody who was told to install the app.
+
+A customer cannot create a team. `POST /api/v1/teams/` is not routed, and
+`create_team` is called from the provisioning endpoint, where deciding who gets
+to be on the product belongs.
+
 ## How the login works
 
 Two paths, chosen automatically by `POST /auth/phone/start/`.
@@ -220,6 +245,170 @@ it against which bank reference. Changing a price never touches an existing
 subscription, so `code`, `currency` and `period` are read-only: an invoice was
 priced against them, and changing one would silently restate history.
 
+## Clients
+
+`apps/crm` is the customer list. A client belongs to exactly one team, and
+every query in the module starts from the caller's own memberships, so another
+company's client list is a 404 rather than a 403 — its existence is not
+disclosed.
+
+Three models, and the split between them is the whole design:
+
+- **`Client`** — the fields every screen needs: name, phone, email, location
+  (country, region, district, city, address, postal code, and optional
+  coordinates), kind, status, source, owner, tax id, external reference.
+- **`ClientContact`** — the people at that client. A company has a director who
+  signs and a foreman who answers the phone; both are contacts, at most one is
+  primary.
+- **`ClientNote`** — the history: calls, meetings, site visits, messages,
+  notes. Written and read, never edited. A log that can be rewritten is not a
+  log. `occurred_at` is separate from `created_at`, because a call logged the
+  next morning belongs on the day of the call.
+
+### What is enforced
+
+- **A phone belongs to one client per team.** `unique_client_phone_per_team` is
+  a partial index, so blank numbers repeat freely and the same customer may
+  appear on two different teams. The service checks first for a readable
+  refusal and translates the constraint's verdict when two requests race.
+- **An imported reference belongs to one client per team.**
+  `unique_client_ref_per_team`, so re-running an import updates rather than
+  duplicates.
+- **At most one primary contact.** `one_primary_contact`; promoting a contact
+  demotes the incumbent in the same transaction.
+- **Deleting archives.** `DELETE` sets `archived_at`; the notes, the contacts
+  and the history stay, and `POST .../restore/` brings the client back. An
+  archived client keeps its phone number reserved, so re-entering that number
+  is refused with a message that says where to look rather than quietly
+  creating a second copy of a customer somebody archived last month.
+- **Only a leader decides ownership.** A member may read, create and edit
+  clients — a crew that cannot record who it is building for keeps the customer
+  list in somebody's phone — but `client.assign` and `client.archive` are the
+  leader's. Sending `owner_id` without the capability is a 403, not a silent
+  drop.
+- **Writes are behind the paywall, reads are not.** A lapsed team can still
+  read, search, export and tidy the list it paid to build. Walling a
+  customer's own data is how an export becomes impossible at exactly the moment
+  it is wanted.
+
+### Built to stay fast
+
+- Every listing is `(team, …)`-indexed: `-created_at`, `name`, `status`,
+  `owner` and `archived_at` each have a composite index behind them, so one
+  tenant's page never scans the table.
+- Counts are annotated and the primary contact is prefetched, so a page of
+  clients costs the same number of queries whether it holds three rows or ten
+  thousand — `test_the_list_costs_the_same_whatever_its_length` is the guard.
+- Pagination is the project default (`?page`, `?page_size`, max 100), filtering
+  is a `FilterSet`, and free text is `?search=` over name, phone, email,
+  address and reference.
+
+```bash
+# every active client in Yunusobod that nobody owns yet
+GET /api/v1/teams/<team>/clients/?status=active&district=Yunusobod&unassigned=true
+
+# the archive
+GET /api/v1/teams/<team>/clients/?archived=true
+
+# what was said, newest first
+GET /api/v1/teams/<team>/clients/<client>/notes/
+```
+
+## Client money: schedules and the ledger
+
+Two things live in `apps/crm/ledger.py`, and the line between them is the whole
+design.
+
+**A schedule is a promise.** `PaymentSchedule` holds a date range and a
+currency; `ScheduledPayment` puts one amount against one date inside it. That
+is what the client agreed to, and it moves no money. Next March's instalment is
+not a debt today, so nothing in a schedule reaches a balance until it is
+posted.
+
+**The ledger is what happened.** `LedgerEntry` is one append-only table, and a
+balance is `SUM(amount)` over it, filtered to one currency. Nothing caches a
+total — not the client, not the schedule, not a report — so there is nothing
+that can drift out of step with the rows it claims to summarise.
+
+```
+schedule → instalments  ──post──▶  ledger: charge (+)
+                                   ledger: payment (−)   ← money received
+                                   ledger: credit / write-off (−)
+                                   ledger: refund (+)
+                                   ledger: reversal (±)  ← corrections
+                                   ─────────────────────
+                                   balance = SUM(amount), per currency
+```
+
+### What is enforced
+
+- **The sign belongs to the kind, not the typist.** `ledger_sign_matches_kind`
+  is a database check: a charge is positive, a payment is negative, and a
+  payment that raises a balance is simply not storable. Callers always pass a
+  positive amount; the service decides the direction.
+- **Nothing is ever edited.** `LedgerEntry.save()` refuses the second write,
+  there is no PUT, PATCH or DELETE on the ledger, and the admin registers it
+  read-only. The one correction is `POST .../reverse/`, which posts the
+  opposite entry and leaves both visible — the history shows the mistake *and*
+  the fix. Reversing the charge an instalment produced releases that instalment
+  so it can be corrected and posted again.
+- **An instalment is posted at most once.** `posted_entry` is a OneToOne, so a
+  cron run and an impatient operator pressing the button at the same moment
+  produce one charge, not two. The service takes a row lock first; the
+  constraint is the backstop.
+- **One amount per date.** `one_installment_per_date`, so a second tap on "add"
+  is the same row rather than a duplicate nobody notices until the totals are
+  wrong. Dates outside the schedule's range are refused, and the range cannot
+  later shrink past its own instalments.
+- **UZS and USD are never added together.** There is no exchange rate in this
+  system, and inventing one would turn a balance into a guess. Every figure is
+  reported per currency — `Money` raises rather than add two of them — and the
+  balance endpoint always returns a row for each, zero included, so a screen
+  renders the same shape either way.
+- **Amounts are integer minor units**, end to end, reusing `apps/billing/money.py`.
+  15 000 000.00 so'm is `1500000000`. No float ever touches money.
+- **Money is leader-only.** `ledger.view` and `ledger.manage` are not in the
+  member's capability set: a foreman has no business knowing what a customer is
+  paying, and no way to record that cash arrived. Granting an estimator
+  `ledger.view` is one line in `apps/teams/roles.py`.
+
+### Setting a range and picking dates
+
+```bash
+# 1. the range
+POST /api/v1/teams/<team>/clients/<client>/schedules/
+{"title": "Villa contract", "currency": "UZS",
+ "starts_on": "2026-03-01", "ends_on": "2026-05-31"}
+
+# 2a. pick your own dates and amounts
+POST .../schedules/<id>/installments/
+{"due_on": "2026-03-15", "amount": 1500000000}
+
+# 2b. or spread a total across the range
+POST .../schedules/<id>/generate/
+{"total": 10000000, "cadence": "monthly"}
+# → 3 333 333 + 3 333 333 + 3 333 334; the last instalment absorbs the
+#   rounding, so the parts add back to exactly the total
+
+# 3. money arrives
+POST .../ledger/
+{"kind": "payment", "amount": 1500000000, "currency": "UZS",
+ "occurred_on": "2026-03-15", "method": "cash", "reference": "R-42",
+ "installment_id": "<instalment>"}
+# naming an instalment posts its charge first if it is still only a plan, so
+# an early payment cannot leave the account in credit against a promise
+
+# 4. where things stand
+GET .../balance/     # per currency: balance, charged, paid, overdue, next due
+GET .../statement/?currency=UZS   # every movement, with a running balance
+GET .../schedules/<id>/progress/  # per date: allocated, remaining, state
+```
+
+Instalment states are derived, never stored: `planned`, `due`, `overdue`,
+`settled`, `cancelled`. `manage.py crm_post_due` turns what is due into charges
+and is safe to run as often as you like — a night it does not run leaves the
+books correct, just short of the charges that were meant to be raised.
+
 ## Layout
 
 ```
@@ -233,7 +422,10 @@ apps/
   telegram/         # bot client, update handlers, webhook, tg_* commands
   teams/            # Team, Membership, Invite, capability table
   billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
-tests/              # 196 tests
+  crm/              # Client, contacts, notes; schedules + the money ledger
+                    #   me_views.py: the dashboard's cross-team reads
+  ops/              # the staff-only operator console
+tests/              # 358 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -288,6 +480,9 @@ python manage.py tg_poll
 | GET/PATCH | `/api/v1/auth/me/` | Bearer | Own profile |
 | POST | `/api/v1/auth/password/set/` | Bearer | Set or change password |
 | POST | `/api/v1/telegram/webhook/<secret>/` | secret | Telegram updates |
+| POST | `/api/v1/ops/accounts/` | **staff** | Provision a customer: account + team + leader |
+| GET | `/api/v1/me/clients/` | Bearer | Clients across every team you are on |
+| GET | `/api/v1/me/calendar/` | Bearer | Agreed payment dates in a window |
 | GET | `/api/v1/billing/plans/` | Bearer | The price list |
 | GET | `/api/v1/billing/teams/<id>/entitlement/` | member | May this team use the product? |
 | GET/POST/DELETE | `/api/v1/billing/teams/<id>/subscription/` | leader | Read · buy a licence · cancel |
@@ -297,6 +492,24 @@ python manage.py tg_poll
 | GET | `/api/v1/billing/teams/<id>/invoices/` | leader | Invoices, newest first |
 | POST | `/api/v1/billing/teams/<id>/invoices/<id>/checkout/` | leader | How to pay an open invoice |
 | POST | `/api/v1/billing/webhooks/<gateway>/` | signature | Payment gateway callback |
+| GET/POST | `/api/v1/teams/<id>/clients/` | member | The client list · add a client |
+| GET/PATCH/DELETE | `/api/v1/teams/<id>/clients/<id>/` | member | Read · edit · archive |
+| POST | `/api/v1/teams/<id>/clients/<id>/restore/` | leader | Bring an archived client back |
+| POST | `/api/v1/teams/<id>/clients/<id>/assign/` | leader | Hand the relationship to a member |
+| GET/POST | `/api/v1/teams/<id>/clients/<id>/contacts/` | member | People at that client |
+| POST | `/api/v1/teams/<id>/clients/<id>/contacts/<id>/primary/` | member | Promote a contact |
+| GET/POST | `/api/v1/teams/<id>/clients/<id>/notes/` | member | The history · log a call or visit |
+| GET/POST | `/api/v1/teams/<id>/clients/<id>/schedules/` | ledger | Payment plans · set a date range |
+| PATCH/DELETE | `/api/v1/teams/<id>/clients/<id>/schedules/<id>/` | ledger | Retitle or move · cancel the plan |
+| POST | `/api/v1/teams/<id>/clients/<id>/schedules/<id>/generate/` | ledger | Spread a total across the range |
+| GET | `/api/v1/teams/<id>/clients/<id>/schedules/<id>/progress/` | ledger | Per date: paid, remaining, state |
+| GET/POST | `.../schedules/<id>/installments/` | ledger | The dates · add one |
+| PATCH/DELETE | `.../schedules/<id>/installments/<id>/` | ledger | Move or reprice · cancel |
+| POST | `.../schedules/<id>/installments/<id>/post/` | ledger | Post it to the ledger as a charge |
+| GET/POST | `/api/v1/teams/<id>/clients/<id>/ledger/` | ledger | Every movement · record one |
+| POST | `/api/v1/teams/<id>/clients/<id>/ledger/<id>/reverse/` | ledger | Correct a row by posting its opposite |
+| GET | `/api/v1/teams/<id>/clients/<id>/balance/` | ledger | Per currency: owed, paid, overdue, next due |
+| GET | `/api/v1/teams/<id>/clients/<id>/statement/` | ledger | One currency, with a running balance |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
@@ -369,6 +582,8 @@ make test      # pytest with coverage
 make lint      # ruff
 make fmt       # ruff --fix + black
 make schema    # dump schema.yml
+
+python manage.py crm_post_due   # post instalments that have come due (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.

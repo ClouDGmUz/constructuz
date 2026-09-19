@@ -9,19 +9,9 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from apps.core.phone import normalize_phone
+from apps.core.serializers import PhoneField
 
 User = get_user_model()
-
-
-class PhoneField(serializers.CharField):
-    """CharField that stores and returns E.164."""
-
-    def to_internal_value(self, data):
-        value = super().to_internal_value(data)
-        try:
-            return normalize_phone(value)
-        except DjangoValidationError as exc:
-            raise serializers.ValidationError(exc.messages[0]) from exc
 
 
 class UserSerializer(serializers.ModelSerializer):
