@@ -73,6 +73,8 @@ OPS_READS = [
     "ops:invoice-list",
     "ops:plan-list",
     "ops:webhook-list",
+    "ops:user-list",
+    "ops:access-request-list",
 ]
 
 
@@ -278,6 +280,146 @@ def test_listing_subscriptions_does_not_scale_its_queries_with_rows(
         assert ops_client.get(reverse("ops:subscription-list")).data["count"] == 10
 
 
+# --- licence management ----------------------------------------------------
+
+
+def test_the_subscription_detail_is_available(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    body = ops_client.get(reverse("ops:subscription-detail", args=[subscription.pk])).data
+    assert body["team"]["name"] == "Crew"
+    assert body["plan_code"] == "team"
+
+
+def test_an_operator_can_change_the_plan(ops_client, user, monthly_plan, yearly_plan):
+    team = _paid_team(user, monthly_plan, seats=6)
+    subscription = Subscription.objects.get(team=team)
+    before = subscription.current_period_end
+
+    response = ops_client.post(
+        reverse("ops:subscription-change-plan", args=[subscription.pk]),
+        {"plan": "team-yearly"},
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data["plan_code"] == "team-yearly"
+    subscription.refresh_from_db()
+    assert subscription.plan == yearly_plan
+    # A plan decides entitlement, not how long has been paid for.
+    assert subscription.current_period_end == before
+
+
+def test_changing_to_a_plan_that_is_off_sale_is_refused(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+    monthly_plan.is_active = False
+    monthly_plan.save(update_fields=["is_active"])
+
+    response = ops_client.post(
+        reverse("ops:subscription-change-plan", args=[subscription.pk]),
+        {"plan": "team"},
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "plan_inactive"
+
+
+def test_an_operator_can_set_the_seat_quota(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-set-seats", args=[subscription.pk]), {"seats": 9}
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data["seats"] == 9
+
+
+def test_the_quota_cannot_fall_below_the_seats_in_use(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    add_member_by_phone(team=team, phone="+998911110001", role="member", actor=user)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-set-seats", args=[subscription.pk]), {"seats": 1}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "seats_in_use"
+    subscription.refresh_from_db()
+    assert subscription.seats == 5
+
+
+def test_an_operator_can_extend_a_lapsed_licence(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    Subscription.objects.filter(team=team).update(
+        status=Subscription.Status.EXPIRED,
+        current_period_end=timezone.now() - timedelta(days=10),
+    )
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-extend", args=[subscription.pk]), {"months": 2}
+    )
+
+    assert response.status_code == 200, response.data
+    subscription.refresh_from_db()
+    # Granting access to a lapsed team is the point, so it becomes usable.
+    assert subscription.status == Subscription.Status.ACTIVE
+    assert subscription.current_period_end > timezone.now()
+
+
+def test_a_lifetime_licence_has_no_period_to_extend(ops_client, user):
+    forever = Plan.objects.create(
+        code="forever",
+        name="Forever",
+        currency="UZS",
+        price=50_000_000,
+        included_seats=5,
+        period=Plan.Period.LIFETIME,
+    )
+    team = _paid_team(user, forever)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-extend", args=[subscription.pk]), {"months": 1}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "not_extendable"
+
+
+def test_an_operator_can_schedule_a_cancellation_and_resume_it(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    assert ops_client.post(
+        reverse("ops:subscription-cancel", args=[subscription.pk])
+    ).status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.cancel_at_period_end is True
+
+    assert ops_client.post(
+        reverse("ops:subscription-resume", args=[subscription.pk])
+    ).status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.cancel_at_period_end is False
+
+
+def test_a_normal_user_cannot_manage_a_licence(auth_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    assert (
+        auth_client.post(
+            reverse("ops:subscription-cancel", args=[subscription.pk])
+        ).status_code
+        == 403
+    )
+
+
 # --- invoices --------------------------------------------------------------
 
 
@@ -432,6 +574,158 @@ def test_failed_callbacks_are_visible_with_their_error(ops_client):
     body = ops_client.get(reverse("ops:webhook-list"), {"status": "failed"}).data
     assert body["count"] == 1
     assert body["results"][0]["error"] == "Signature mismatch."
+
+
+# --- users -----------------------------------------------------------------
+
+
+def test_the_user_list_shows_every_account_and_its_teams(ops_client, user, staff, monthly_plan):
+    team = _paid_team(user, monthly_plan, name="Brigade 7")
+    add_member_by_phone(team=team, phone="+998911110009", role="member", actor=user)
+
+    body = ops_client.get(reverse("ops:user-list")).data
+    by_phone = {row["phone"]: row for row in body["results"]}
+
+    assert user.phone in by_phone
+    assert staff.phone in by_phone
+    # A member with no account yet is held as an invite, not listed as a user.
+    assert "+998911110009" not in by_phone
+
+    membership = by_phone[user.phone]["teams"]
+    assert membership == [{"id": str(team.pk), "name": "Brigade 7", "role": "leader"}]
+
+
+def test_users_can_be_searched_by_phone(ops_client, user, staff, monthly_plan):
+    _paid_team(user, monthly_plan)
+
+    body = ops_client.get(reverse("ops:user-list"), {"search": staff.phone}).data
+    assert body["count"] == 1
+    assert body["results"][0]["phone"] == staff.phone
+
+
+def test_users_can_be_filtered_to_staff(ops_client, user, staff, monthly_plan):
+    _paid_team(user, monthly_plan)
+
+    body = ops_client.get(reverse("ops:user-list"), {"is_staff": "true"}).data
+    assert [row["phone"] for row in body["results"]] == [staff.phone]
+
+
+def test_listing_users_does_not_scale_its_queries_with_rows(
+    ops_client, monthly_plan, django_assert_max_num_queries
+):
+    """The teams column is per-row; it is prefetched, so ten accounts cost the
+    same as one."""
+    for n in range(10):
+        owner = User.objects.create_user(phone=f"+99890200{n:04d}")
+        _paid_team(owner, monthly_plan, name=f"Team {n}")
+
+    with django_assert_max_num_queries(10):
+        body = ops_client.get(reverse("ops:user-list"), {"is_staff": "false"}).data
+        assert body["count"] == 10
+
+
+def test_an_operator_can_correct_a_name_and_email(ops_client, user):
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[user.pk]),
+        {"first_name": "Fixed", "last_name": "Name", "email": "fixed@example.uz"},
+    )
+
+    assert response.status_code == 200, response.data
+    user.refresh_from_db()
+    assert (user.first_name, user.last_name, user.email) == (
+        "Fixed",
+        "Name",
+        "fixed@example.uz",
+    )
+    # The response is the read shape, teams included, not just the fields sent.
+    assert "teams" in response.data
+
+
+def test_an_operator_can_switch_an_account_off_and_on(ops_client, user):
+    url = reverse("ops:user-detail", args=[user.pk])
+
+    assert ops_client.patch(url, {"is_active": False}).status_code == 200
+    user.refresh_from_db()
+    assert user.is_active is False
+
+    assert ops_client.patch(url, {"is_active": True}).status_code == 200
+    user.refresh_from_db()
+    assert user.is_active is True
+
+
+def test_an_operator_cannot_deactivate_themselves(ops_client, staff):
+    """Switching yourself off locks the door with the key inside, and on a
+    one-operator deployment there is nobody left to undo it."""
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[staff.pk]), {"is_active": False}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "cannot_deactivate_self"
+    staff.refresh_from_db()
+    assert staff.is_active is True
+
+
+def test_phone_and_staff_are_not_editable_from_the_console(ops_client, user):
+    """Phone is the account's identity; handing out the console stays in the
+    Django admin, where it is recorded."""
+    before = user.phone
+
+    response = ops_client.patch(
+        reverse("ops:user-detail", args=[user.pk]),
+        {"phone": "+998900009999", "is_staff": True},
+    )
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.phone == before
+    assert user.is_staff is False
+
+
+def test_a_normal_user_cannot_edit_an_account(auth_client, user, staff):
+    response = auth_client.patch(
+        reverse("ops:user-detail", args=[user.pk]), {"first_name": "Nope"}
+    )
+
+    assert response.status_code == 403
+    user.refresh_from_db()
+    assert user.first_name != "Nope"
+
+
+# --- access requests -------------------------------------------------------
+
+
+def test_the_console_lists_access_requests(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+    AccessRequest.objects.create(phone="+998907654321", company_name="Foundations")
+
+    body = ops_client.get(reverse("ops:access-request-list")).data
+    assert body["count"] == 2
+    assert {row["company_name"] for row in body["results"]} == {"Brigade 7", "Foundations"}
+
+
+def test_access_requests_can_be_filtered_by_status(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Pending one")
+    done = AccessRequest.objects.create(phone="+998907654321", company_name="Done")
+    done.approve()
+
+    body = ops_client.get(reverse("ops:access-request-list"), {"status": "pending"}).data
+    assert body["count"] == 1
+    assert body["results"][0]["company_name"] == "Pending one"
+
+
+def test_access_requests_can_be_searched_by_company(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+    AccessRequest.objects.create(phone="+998907654321", company_name="Foundations")
+
+    body = ops_client.get(reverse("ops:access-request-list"), {"search": "brigade"}).data
+    assert body["count"] == 1
 
 
 # --- the metric functions themselves ---------------------------------------

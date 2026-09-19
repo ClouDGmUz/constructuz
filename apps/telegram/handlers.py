@@ -146,14 +146,16 @@ def _handle_contact(message: dict) -> None:
 
     # Rule 2: the verified phone must be the one the session was opened for.
     if not phones_match(phone, session.phone):
-        session.fail()
+        session.fail("mismatch")
         _reply(message, MISMATCH, reply_markup=remove_keyboard())
         return
 
     # Rule 4: an account has to exist, or have been invited into existence.
     user = bind_user(phone=phone, telegram_id=sender_id, message=message)
     if user is None:
-        session.fail()
+        # The number is proved and simply not on the product; the app turns this
+        # into an application form rather than a dead end.
+        session.fail("not_provisioned")
         _reply(message, NOT_PROVISIONED.format(phone=phone), reply_markup=remove_keyboard())
         return
 

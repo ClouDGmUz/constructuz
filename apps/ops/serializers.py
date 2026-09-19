@@ -8,12 +8,16 @@ operator can never leak into a tenant's response by accident.
 
 from __future__ import annotations
 
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.money import format_minor
 from apps.core.serializers import PhoneField
+from apps.onboarding.models import AccessRequest
 from apps.users.serializers import UserSerializer
+
+User = get_user_model()
 
 
 class MoneySerializer(serializers.Serializer):
@@ -214,6 +218,30 @@ class OpsWebhookEventSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class OpsAccessRequestSerializer(serializers.ModelSerializer):
+    """An application from a number that is not on the product yet."""
+
+    full_name = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = AccessRequest
+        fields = [
+            "id",
+            "phone",
+            "company_name",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "note",
+            "status",
+            "telegram_id",
+            "created_at",
+            "reviewed_at",
+        ]
+        read_only_fields = fields
+
+
 # --- responses that are not a model ----------------------------------------
 
 
@@ -255,6 +283,27 @@ class SettleInvoiceSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
 
+# --- licence changes --------------------------------------------------------
+
+
+class ChangePlanSerializer(serializers.Serializer):
+    """Move a team onto another plan, by code."""
+
+    plan = serializers.CharField(max_length=50)
+
+
+class SetSeatsSerializer(serializers.Serializer):
+    """Set the seat quota directly, without raising an invoice."""
+
+    seats = serializers.IntegerField(min_value=0)
+
+
+class ExtendPeriodSerializer(serializers.Serializer):
+    """Grant access by pushing the paid-up date out."""
+
+    months = serializers.IntegerField(min_value=1, max_value=120)
+
+
 # --- provisioning ----------------------------------------------------------
 
 
@@ -280,3 +329,44 @@ class ProvisionedAccountSerializer(serializers.Serializer):
     team = TeamStubSerializer(read_only=True)
     #: False when the account already existed and was only given a team.
     user_created = serializers.BooleanField(read_only=True)
+
+
+class OpsUserSerializer(UserSerializer):
+    """An account as the console lists it, with the teams it belongs to.
+
+    Extends the customer-facing serializer rather than redefining it: an
+    operator sees the profile fields plus the memberships, and the memberships
+    are what answer "whose account is this". Staff and active flags are already
+    on the customer serializer, so nothing here needs to be trusted — they are
+    read-only upstream too.
+    """
+
+    teams = serializers.SerializerMethodField()
+
+    class Meta(UserSerializer.Meta):
+        fields = [*UserSerializer.Meta.fields, "teams"]
+
+    def get_teams(self, obj) -> list[dict]:
+        # Prefetched by the list view; this is a query per row without it.
+        return [
+            {
+                "id": str(membership.team_id),
+                "name": membership.team.name,
+                "role": membership.role,
+            }
+            for membership in obj.memberships.all()
+        ]
+
+
+class OpsUserUpdateSerializer(serializers.ModelSerializer):
+    """What an operator may change about an account.
+
+    Name, email, and whether it is active. Phone is the account's identity and
+    is not editable here, and `is_staff` is deliberately absent: granting
+    operator access stays in the Django admin, where it is recorded. Editing a
+    customer's name is support; handing out the console is not.
+    """
+
+    class Meta:
+        model = User
+        fields = ["first_name", "last_name", "email", "is_active"]

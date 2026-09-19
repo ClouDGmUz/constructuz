@@ -48,6 +48,9 @@ THIRD_PARTY_APPS = [
 LOCAL_APPS = [
     "apps.core",
     "apps.users",
+    # Applications from numbers the bot has refused. Depends on the login
+    # session, so it comes after users.
+    "apps.onboarding",
     "apps.telegram",
     "apps.teams",
     # After teams: billing hangs off a team and listens for new ones.
@@ -168,6 +171,7 @@ REST_FRAMEWORK = {
         "anon": "60/min",
         "user": "1000/hour",
         "phone_login": "10/hour",
+        "access_request": "20/hour",
     },
     "TEST_REQUEST_DEFAULT_FORMAT": "json",
 }

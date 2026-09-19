@@ -33,20 +33,27 @@ from rest_framework.views import APIView
 
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
+from apps.onboarding.models import AccessRequest
 from apps.teams.models import Membership
 from apps.teams.roles import Role
 from apps.teams.services import create_team
 
-from . import metrics
+from . import metrics, services
 from .serializers import (
+    ChangePlanSerializer,
+    ExtendPeriodSerializer,
     MoneyBucketSerializer,
+    OpsAccessRequestSerializer,
     OpsInvoiceSerializer,
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
+    OpsUserSerializer,
+    OpsUserUpdateSerializer,
     OpsWebhookEventSerializer,
     OverviewSerializer,
     ProvisionAccountSerializer,
     ProvisionedAccountSerializer,
+    SetSeatsSerializer,
     SettleInvoiceSerializer,
 )
 
@@ -137,6 +144,116 @@ class OpsSubscriptionViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
                 ),
             )
         )
+
+    @extend_schema(
+        request=ChangePlanSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description="Move a team onto another plan. The paid-up period is untouched.",
+    )
+    @action(detail=True, methods=["post"])
+    def plan(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = ChangePlanSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        plan = Plan.objects.filter(code=serializer.validated_data["plan"]).first()
+        if plan is None:
+            return Response(
+                {
+                    "error": {
+                        "code": "plan_not_found",
+                        "message": "No such plan.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            services.change_plan(subscription=subscription, plan=plan, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=SetSeatsSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description=(
+            "Set the seat quota directly, without an invoice. Refused below the "
+            "seats already in use."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def seats(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = SetSeatsSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            services.set_seats(
+                subscription=subscription,
+                seats=serializer.validated_data["seats"],
+                actor=request.user,
+            )
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=ExtendPeriodSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description=(
+            "Grant access by pushing the paid-up date out, without payment. A "
+            "lapsed or unpaid licence becomes active."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def extend(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = ExtendPeriodSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            services.extend_period(
+                subscription=subscription,
+                months=serializer.validated_data["months"],
+                actor=request.user,
+            )
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsSubscriptionSerializer},
+        description="Stop the licence renewing. The team keeps the time it has paid for.",
+    )
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        subscription = self.get_object()
+        try:
+            services.cancel_at_period_end(subscription=subscription, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsSubscriptionSerializer},
+        description="Undo a scheduled cancellation that has not taken effect yet.",
+    )
+    @action(detail=True, methods=["post"])
+    def resume(self, request, pk=None):
+        subscription = self.get_object()
+        try:
+            services.resume(subscription=subscription, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    def _reread(self, subscription: Subscription) -> Subscription:
+        """Fetch the row again so the annotations are current after a write."""
+        return self.get_queryset().get(pk=subscription.pk)
 
 
 @extend_schema(tags=["ops"])
@@ -296,6 +413,89 @@ class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return WebhookEvent.objects.none()
         return WebhookEvent.objects.select_related("payment", "payment__invoice")
+
+
+@extend_schema(tags=["ops"])
+class OpsAccessRequestViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """Applications from numbers the bot refused because they are not on the product.
+
+    The queue an operator works to decide who to provision next. Read-only here:
+    approving one means creating an account and a team, which is
+    :class:`ProvisionAccountView`, and doing it by pressing a button on a list
+    row would hide the company name the operator has to type anyway.
+    """
+
+    serializer_class = OpsAccessRequestSerializer
+    filterset_fields = ["status"]
+    search_fields = ["phone", "company_name", "first_name", "last_name", "email"]
+    ordering_fields = ["created_at", "reviewed_at"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return AccessRequest.objects.none()
+        return AccessRequest.objects.all()
+
+
+@extend_schema(tags=["ops"])
+class OpsUserViewSet(
+    StaffOnly,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Every account on the deployment, customer and staff alike.
+
+    An operator may correct a name or email and switch an account off when a
+    customer leaves. They may not change a phone — it is the account's identity
+    — nor grant staff: handing out the console stays in the Django admin, where
+    it is recorded, rather than becoming a button here.
+    """
+
+    serializer_class = OpsUserSerializer
+    filterset_fields = ["is_staff", "is_active"]
+    search_fields = ["phone", "first_name", "last_name", "telegram_username", "email"]
+    ordering_fields = ["date_joined", "phone"]
+    ordering = ["-date_joined"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
+        # The teams column is a query per row without this.
+        return User.objects.prefetch_related("memberships__team")
+
+    def get_serializer_class(self):
+        if self.request.method == "PATCH":
+            return OpsUserUpdateSerializer
+        return OpsUserSerializer
+
+    def update(self, request, *args, **kwargs):
+        user = self.get_object()
+        # An operator switching themselves off would lock the door behind them,
+        # and on a one-operator deployment there is nobody left to undo it.
+        if user == request.user and request.data.get("is_active") in (
+            False,
+            "false",
+            "False",
+            0,
+            "0",
+        ):
+            return Response(
+                {
+                    "error": {
+                        "code": "cannot_deactivate_self",
+                        "message": "You cannot deactivate your own account.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        super().update(request, *args, **kwargs)
+        # Answer with the read serializer, teams and all, so a caller that
+        # wanted the whole record gets it rather than the four fields it sent.
+        return Response(OpsUserSerializer(user).data)
 
 
 @extend_schema(tags=["ops"])

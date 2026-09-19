@@ -8,9 +8,11 @@ project.
 from django.urls import path
 
 from .views import (
+    OpsAccessRequestViewSet,
     OpsInvoiceViewSet,
     OpsPlanViewSet,
     OpsSubscriptionViewSet,
+    OpsUserViewSet,
     OpsWebhookEventViewSet,
     OverviewView,
     ProvisionAccountView,
@@ -21,6 +23,11 @@ app_name = "ops"
 
 subscription_list = OpsSubscriptionViewSet.as_view({"get": "list"})
 subscription_detail = OpsSubscriptionViewSet.as_view({"get": "retrieve"})
+subscription_change_plan = OpsSubscriptionViewSet.as_view({"post": "plan"})
+subscription_set_seats = OpsSubscriptionViewSet.as_view({"post": "seats"})
+subscription_extend = OpsSubscriptionViewSet.as_view({"post": "extend"})
+subscription_cancel = OpsSubscriptionViewSet.as_view({"post": "cancel"})
+subscription_resume = OpsSubscriptionViewSet.as_view({"post": "resume"})
 
 invoice_list = OpsInvoiceViewSet.as_view({"get": "list"})
 invoice_detail = OpsInvoiceViewSet.as_view({"get": "retrieve"})
@@ -32,6 +39,12 @@ plan_detail = OpsPlanViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 
 webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
+user_list = OpsUserViewSet.as_view({"get": "list"})
+user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
+
+access_request_list = OpsAccessRequestViewSet.as_view({"get": "list"})
+access_request_detail = OpsAccessRequestViewSet.as_view({"get": "retrieve"})
+
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
     # The only way onto the product: see ProvisionAccountView.
@@ -39,6 +52,19 @@ urlpatterns = [
     path("revenue/", RevenueView.as_view(), name="revenue"),
     path("subscriptions/", subscription_list, name="subscription-list"),
     path("subscriptions/<uuid:pk>/", subscription_detail, name="subscription-detail"),
+    path(
+        "subscriptions/<uuid:pk>/plan/",
+        subscription_change_plan,
+        name="subscription-change-plan",
+    ),
+    path(
+        "subscriptions/<uuid:pk>/seats/",
+        subscription_set_seats,
+        name="subscription-set-seats",
+    ),
+    path("subscriptions/<uuid:pk>/extend/", subscription_extend, name="subscription-extend"),
+    path("subscriptions/<uuid:pk>/cancel/", subscription_cancel, name="subscription-cancel"),
+    path("subscriptions/<uuid:pk>/resume/", subscription_resume, name="subscription-resume"),
     path("invoices/", invoice_list, name="invoice-list"),
     path("invoices/<uuid:pk>/", invoice_detail, name="invoice-detail"),
     path("invoices/<uuid:pk>/settle/", invoice_settle, name="invoice-settle"),
@@ -46,4 +72,8 @@ urlpatterns = [
     path("plans/", plan_list, name="plan-list"),
     path("plans/<slug:code>/", plan_detail, name="plan-detail"),
     path("webhooks/", webhook_list, name="webhook-list"),
+    path("users/", user_list, name="user-list"),
+    path("users/<uuid:pk>/", user_detail, name="user-detail"),
+    path("requests/", access_request_list, name="access-request-list"),
+    path("requests/<uuid:pk>/", access_request_detail, name="access-request-detail"),
 ]

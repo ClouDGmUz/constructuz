@@ -8,6 +8,7 @@ from apps.teams.views import MyMembershipsView
 urlpatterns = [
     path("", include("apps.core.urls")),
     path("auth/", include("apps.users.urls")),
+    path("onboarding/", include("apps.onboarding.urls")),
     path("telegram/", include("apps.telegram.urls")),
     path("teams/", include("apps.teams.urls")),
     # Nested under a team on purpose: a client has no meaning outside the team

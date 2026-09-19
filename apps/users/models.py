@@ -108,6 +108,11 @@ class PhoneLoginSession(UUIDModel):
     code_hash = models.CharField(max_length=128, blank=True)
     attempts = models.PositiveSmallIntegerField(default=0)
 
+    #: Why a session ended up FAILED, when it is worth telling the browser.
+    #: ``not_provisioned`` is the one that leads to an access request; a
+    #: mismatch is just a refused sign-in.
+    failure_reason = models.CharField(max_length=32, blank=True)
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE
     )
@@ -166,9 +171,26 @@ class PhoneLoginSession(UUIDModel):
         self.status = self.Status.CONSUMED
         self.save(update_fields=["status"])
 
-    def fail(self) -> None:
+    def fail(self, reason: str = "") -> None:
         self.status = self.Status.FAILED
-        self.save(update_fields=["status"])
+        if reason:
+            self.failure_reason = reason
+        self.save(update_fields=["status", "failure_reason"])
+
+    @property
+    def can_apply(self) -> bool:
+        """Whether this session may be spent on an access request.
+
+        Only a link session the bot refused because the number is unknown, and
+        only while it is still fresh — the request endpoint trusts this, so it
+        is kept here rather than spelled out at the one call site.
+        """
+        return (
+            self.mode == self.Mode.LINK
+            and self.status == self.Status.FAILED
+            and self.failure_reason == "not_provisioned"
+            and timezone.now() < self.expires_at
+        )
 
     def register_attempt(self) -> None:
         self.attempts += 1

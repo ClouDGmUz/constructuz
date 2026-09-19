@@ -100,7 +100,12 @@ class PhoneLoginPollView(APIView):
         if session.status == PhoneLoginSession.Status.CONSUMED:
             return _error("already_used", "This session was already used.", status.HTTP_410_GONE)
         if session.status == PhoneLoginSession.Status.FAILED:
-            return Response({"status": "failed"})
+            # `reason` tells a refused-but-real number (not_provisioned) apart
+            # from a mismatch, so the app can offer the application form.
+            payload = {"status": "failed"}
+            if session.failure_reason:
+                payload["reason"] = session.failure_reason
+            return Response(payload)
         if session.is_expired:
             return Response({"status": "expired"})
         return Response({"status": "pending"})
