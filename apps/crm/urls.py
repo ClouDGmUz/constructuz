@@ -23,6 +23,9 @@ client_detail = ClientViewSet.as_view(
 )
 client_restore = ClientViewSet.as_view({"post": "restore"})
 client_assign = ClientViewSet.as_view({"post": "assign"})
+client_export = ClientViewSet.as_view({"get": "export"})
+client_template = ClientViewSet.as_view({"get": "template"})
+client_import = ClientViewSet.as_view({"post": "import_from_workbook"})
 
 contact_list = ClientContactViewSet.as_view({"get": "list", "post": "create"})
 contact_detail = ClientContactViewSet.as_view(
@@ -52,6 +55,9 @@ ledger_reverse = LedgerViewSet.as_view({"post": "reverse"})
 
 urlpatterns = [
     path("", client_list, name="client-list"),
+    path("export/", client_export, name="client-export"),
+    path("template/", client_template, name="client-template"),
+    path("import/", client_import, name="client-import"),
     path("<uuid:pk>/", client_detail, name="client-detail"),
     path("<uuid:pk>/restore/", client_restore, name="client-restore"),
     path("<uuid:pk>/assign/", client_assign, name="client-assign"),

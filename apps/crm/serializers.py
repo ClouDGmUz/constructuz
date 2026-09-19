@@ -175,6 +175,27 @@ class AssignOwnerSerializer(serializers.Serializer):
     )
 
 
+class ClientImportSerializer(serializers.Serializer):
+    """The multipart body of an import: one .xlsx workbook."""
+
+    file = serializers.FileField(
+        help_text="An .xlsx workbook shaped like GET .../clients/template/."
+    )
+
+
+class ClientImportErrorSerializer(serializers.Serializer):
+    row = serializers.IntegerField(help_text="The sheet row that was refused.")
+    message = serializers.CharField()
+
+
+class ClientImportResultSerializer(serializers.Serializer):
+    """What an import did, with per-row refusals rather than one failure."""
+
+    created = serializers.IntegerField()
+    updated = serializers.IntegerField()
+    errors = ClientImportErrorSerializer(many=True)
+
+
 # ---------------------------------------------------------------------------
 # Money: schedules, instalments, and the ledger.
 #
