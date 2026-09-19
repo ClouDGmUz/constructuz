@@ -33,7 +33,7 @@ from rest_framework.views import APIView
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
 from apps.onboarding.models import AccessRequest
-from apps.teams.models import Membership
+from apps.teams.models import Membership, Team
 
 from . import metrics, services
 from .serializers import (
@@ -43,10 +43,13 @@ from .serializers import (
     MoneyBucketSerializer,
     OpsAccessRequestSerializer,
     OpsInvoiceSerializer,
+    OpsMembershipSerializer,
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
+    OpsTeamSerializer,
     OpsUserCreateSerializer,
     OpsUserSerializer,
+    OpsUserTeamSerializer,
     OpsUserUpdateSerializer,
     OpsWebhookEventSerializer,
     OverviewSerializer,
@@ -502,6 +505,40 @@ class OpsAccessRequestViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
 
 
 @extend_schema(tags=["ops"])
+class OpsTeamViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """Every team on the deployment.
+
+    Read-only, and mostly here so the console can name one: putting an account
+    on a crew from the user screen needs a list to pick from, and a team with
+    no licence yet never appears on the subscriptions screen.
+    """
+
+    serializer_class = OpsTeamSerializer
+    filterset_fields = ["is_active"]
+    search_fields = ["name", "memberships__user__phone"]
+    ordering_fields = ["created_at", "name"]
+    ordering = ["name"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Team.objects.none()
+        return (
+            Team.objects.annotate(member_count=Count("memberships", distinct=True))
+            # The leader's phone is a query per row without this.
+            .prefetch_related(
+                Prefetch(
+                    "memberships",
+                    queryset=Membership.objects.filter(role="leader").select_related("user"),
+                    to_attr="_leader_rows",
+                )
+            )
+            # A search across memberships joins rows; without this one team
+            # comes back once per matching member.
+            .distinct()
+        )
+
+
+@extend_schema(tags=["ops"])
 class OpsUserViewSet(
     StaffOnly,
     mixins.ListModelMixin,
@@ -512,9 +549,11 @@ class OpsUserViewSet(
     """Every account on the deployment, customer and staff alike.
 
     An operator may correct a name or email, switch an account off when a
-    customer leaves, and add one by hand. They may not change a phone — it is
-    the account's identity — nor grant staff: handing out the console stays in
-    the Django admin, where it is recorded, rather than becoming a button here.
+    customer leaves, add one by hand, and move it between teams — join an
+    existing crew, start one the account leads, or come off one. They may not
+    change a phone — it is the account's identity — nor grant staff: handing
+    out the console stays in the Django admin, where it is recorded, rather
+    than becoming a button here.
     """
 
     serializer_class = OpsUserSerializer
@@ -582,6 +621,74 @@ class OpsUserViewSet(
         # Answer with the read serializer, teams and all, so a caller that
         # wanted the whole record gets it rather than the four fields it sent.
         return Response(OpsUserSerializer(user).data)
+
+    @extend_schema(
+        request=OpsUserTeamSerializer,
+        responses={201: OpsMembershipSerializer},
+        description=(
+            "Put this account on a team. Send `team_id` to join a team that "
+            "already exists, as a member, or `team_name` to create a new team "
+            "the account leads. The paywall does not apply — an operator may "
+            "correct a lapsed customer's crew — but a paid seat quota does."
+        ),
+    )
+    def link_team(self, request, pk=None):
+        user = self.get_object()
+
+        serializer = OpsUserTeamSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            if data.get("team_name"):
+                team = services.create_team_for_user(
+                    user=user,
+                    name=data["team_name"],
+                    description=data.get("description", ""),
+                    actor=request.user,
+                )
+                membership = team.memberships.get(user=user)
+            else:
+                team = Team.objects.filter(pk=data["team_id"]).first()
+                if team is None:
+                    return Response(
+                        {"error": {"code": "not_found", "message": "No such team.", "details": {}}},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                membership = services.attach_to_team(
+                    user=user, team=team, role=data["role"], actor=request.user
+                )
+        except services.ProvisionError as exc:
+            return _error(exc)
+
+        return Response(
+            OpsMembershipSerializer(membership).data, status=status.HTTP_201_CREATED
+        )
+
+    @extend_schema(
+        responses={204: OpenApiResponse(description="Removed from the team.")},
+        description=(
+            "Take this account off a team. The team's leader cannot be removed: "
+            "transfer leadership first, or the team is left with nobody able to "
+            "administer it."
+        ),
+    )
+    def unlink_team(self, request, pk=None, team_id=None):
+        user = self.get_object()
+
+        team = Team.objects.filter(pk=team_id).first()
+        if team is None:
+            return Response(
+                {"error": {"code": "not_found", "message": "No such team.", "details": {}}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            services.detach_from_team(user=user, team=team, actor=request.user)
+        except services.ProvisionError as exc:
+            return _error(exc)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema(tags=["ops"])

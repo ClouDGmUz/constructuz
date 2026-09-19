@@ -556,6 +556,9 @@ python manage.py tg_poll
 | GET/PATCH | `/api/v1/ops/plans/<code>/` | **staff** | The price list |
 | GET/POST | `/api/v1/ops/users/` | **staff** | Every account · add one by hand |
 | GET/PATCH | `/api/v1/ops/users/<id>/` | **staff** | One account · correct or switch it off |
+| POST | `/api/v1/ops/users/<id>/teams/` | **staff** | Put an account on a team · or start one it leads |
+| DELETE | `/api/v1/ops/users/<id>/teams/<id>/` | **staff** | Take an account off a team |
+| GET | `/api/v1/ops/teams/` | **staff** | Every team, licensed or not |
 | GET | `/api/v1/ops/webhooks/` | **staff** | The callback log |
 | GET | `/api/v1/health/` · `/ready/` | – | Liveness · readiness |
 | GET | `/api/schema/` · `/api/docs/` · `/api/redoc/` | – | OpenAPI · Swagger · ReDoc |

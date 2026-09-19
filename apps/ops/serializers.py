@@ -15,6 +15,8 @@ from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEve
 from apps.billing.money import format_minor
 from apps.core.serializers import PhoneField
 from apps.onboarding.models import AccessRequest
+from apps.teams.models import Membership, Team
+from apps.teams.roles import ASSIGNABLE_ROLES, Role
 from apps.users.serializers import UserSerializer
 
 User = get_user_model()
@@ -404,3 +406,79 @@ class OpsUserCreateSerializer(serializers.Serializer):
     def validate_email(self, value):
         # An empty box means "no address", not an address of "".
         return value or None
+
+
+class OpsUserTeamSerializer(serializers.Serializer):
+    """What an operator types to put an account on a team from its own page.
+
+    Two shapes, one endpoint, because from the operator's side it is one
+    question — which company does this person work for? Either they name a team
+    that exists (``team_id``, and the account joins as a member) or they name a
+    new one (``team_name``, and the account leads it, exactly as provisioning
+    would have made it).
+    """
+
+    team_id = serializers.UUIDField(required=False)
+    team_name = serializers.CharField(max_length=120, required=False)
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+    role = serializers.ChoiceField(choices=ASSIGNABLE_ROLES, default=Role.MEMBER)
+
+    def validate(self, attrs):
+        if bool(attrs.get("team_id")) == bool(attrs.get("team_name")):
+            raise serializers.ValidationError(
+                "Send either team_id, to join a team that exists, or team_name, to create one."
+            )
+        return attrs
+
+
+class OpsMembershipSerializer(serializers.ModelSerializer):
+    """One place on one team, answered back after linking."""
+
+    team = TeamStubSerializer(read_only=True)
+
+    class Meta:
+        model = Membership
+        fields = ["id", "team", "role", "joined_at"]
+        read_only_fields = fields
+
+
+class OpsTeamSerializer(serializers.ModelSerializer):
+    """A team as the console's team picker lists it.
+
+    Enough to tell two crews with similar names apart — who leads it and how
+    many people are on it — and nothing more; the licence lives on the
+    subscription screens, which is where an operator goes to change it.
+    """
+
+    member_count = serializers.IntegerField(read_only=True)
+    leader_phone = serializers.SerializerMethodField()
+    leader_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Team
+        fields = [
+            "id",
+            "name",
+            "description",
+            "is_active",
+            "member_count",
+            "leader_phone",
+            "leader_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def _leader(self, obj: Team):
+        # Prefetched by the list view; `Team.leader` is a query per row.
+        rows = getattr(obj, "_leader_rows", None)
+        if rows is not None:
+            return rows[0].user if rows else None
+        return obj.leader
+
+    def get_leader_phone(self, obj: Team) -> str | None:
+        leader = self._leader(obj)
+        return leader.phone if leader else None
+
+    def get_leader_name(self, obj: Team) -> str:
+        leader = self._leader(obj)
+        return leader.full_name if leader else ""
