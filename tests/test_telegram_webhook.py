@@ -64,6 +64,24 @@ def test_webhook_completes_a_login(api_client, bot, user):
     assert polled.data["status"] == "confirmed"
 
 
+def test_an_unknown_number_is_refused_with_a_reason_the_app_can_act_on(api_client, bot):
+    """A proved-but-unknown number is a dead end the app turns into an
+    application, so the poll has to say why it failed."""
+    unknown = "+998901119988"
+    started = api_client.post(reverse("users:phone-start"), {"phone": unknown}).data
+    session = PhoneLoginSession.objects.get(pk=started["session_id"])
+
+    post(api_client, telegram_message(f"/start {session.nonce}"))
+    post(api_client, telegram_message(contact=contact_payload(unknown, TELEGRAM_ID)))
+
+    polled = api_client.post(reverse("users:phone-poll"), {"session_id": started["session_id"]})
+    assert polled.data["status"] == "failed"
+    assert polled.data["reason"] == "not_provisioned"
+
+    session.refresh_from_db()
+    assert session.can_apply is True
+
+
 def test_malformed_update_still_returns_200(api_client, bot):
     """Telegram redelivers non-2xx updates forever, so errors must be swallowed."""
     assert post(api_client, {"update_id": 1}).status_code == 200

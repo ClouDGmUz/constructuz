@@ -8,6 +8,7 @@ project.
 from django.urls import path
 
 from .views import (
+    OpsAccessRequestViewSet,
     OpsInvoiceViewSet,
     OpsPlanViewSet,
     OpsSubscriptionViewSet,
@@ -41,6 +42,9 @@ webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 user_list = OpsUserViewSet.as_view({"get": "list"})
 user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
 
+access_request_list = OpsAccessRequestViewSet.as_view({"get": "list"})
+access_request_detail = OpsAccessRequestViewSet.as_view({"get": "retrieve"})
+
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
     # The only way onto the product: see ProvisionAccountView.
@@ -70,4 +74,6 @@ urlpatterns = [
     path("webhooks/", webhook_list, name="webhook-list"),
     path("users/", user_list, name="user-list"),
     path("users/<uuid:pk>/", user_detail, name="user-detail"),
+    path("requests/", access_request_list, name="access-request-list"),
+    path("requests/<uuid:pk>/", access_request_detail, name="access-request-detail"),
 ]

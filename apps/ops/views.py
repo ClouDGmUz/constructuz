@@ -33,6 +33,7 @@ from rest_framework.views import APIView
 
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.services import BillingError, mark_invoice_paid, void_invoice
+from apps.onboarding.models import AccessRequest
 from apps.teams.models import Membership
 from apps.teams.roles import Role
 from apps.teams.services import create_team
@@ -42,6 +43,7 @@ from .serializers import (
     ChangePlanSerializer,
     ExtendPeriodSerializer,
     MoneyBucketSerializer,
+    OpsAccessRequestSerializer,
     OpsInvoiceSerializer,
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
@@ -411,6 +413,28 @@ class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return WebhookEvent.objects.none()
         return WebhookEvent.objects.select_related("payment", "payment__invoice")
+
+
+@extend_schema(tags=["ops"])
+class OpsAccessRequestViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """Applications from numbers the bot refused because they are not on the product.
+
+    The queue an operator works to decide who to provision next. Read-only here:
+    approving one means creating an account and a team, which is
+    :class:`ProvisionAccountView`, and doing it by pressing a button on a list
+    row would hide the company name the operator has to type anyway.
+    """
+
+    serializer_class = OpsAccessRequestSerializer
+    filterset_fields = ["status"]
+    search_fields = ["phone", "company_name", "first_name", "last_name", "email"]
+    ordering_fields = ["created_at", "reviewed_at"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return AccessRequest.objects.none()
+        return AccessRequest.objects.all()
 
 
 @extend_schema(tags=["ops"])

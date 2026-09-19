@@ -74,6 +74,7 @@ OPS_READS = [
     "ops:plan-list",
     "ops:webhook-list",
     "ops:user-list",
+    "ops:access-request-list",
 ]
 
 
@@ -689,6 +690,42 @@ def test_a_normal_user_cannot_edit_an_account(auth_client, user, staff):
     assert response.status_code == 403
     user.refresh_from_db()
     assert user.first_name != "Nope"
+
+
+# --- access requests -------------------------------------------------------
+
+
+def test_the_console_lists_access_requests(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+    AccessRequest.objects.create(phone="+998907654321", company_name="Foundations")
+
+    body = ops_client.get(reverse("ops:access-request-list")).data
+    assert body["count"] == 2
+    assert {row["company_name"] for row in body["results"]} == {"Brigade 7", "Foundations"}
+
+
+def test_access_requests_can_be_filtered_by_status(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Pending one")
+    done = AccessRequest.objects.create(phone="+998907654321", company_name="Done")
+    done.approve()
+
+    body = ops_client.get(reverse("ops:access-request-list"), {"status": "pending"}).data
+    assert body["count"] == 1
+    assert body["results"][0]["company_name"] == "Pending one"
+
+
+def test_access_requests_can_be_searched_by_company(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+    AccessRequest.objects.create(phone="+998907654321", company_name="Foundations")
+
+    body = ops_client.get(reverse("ops:access-request-list"), {"search": "brigade"}).data
+    assert body["count"] == 1
 
 
 # --- the metric functions themselves ---------------------------------------

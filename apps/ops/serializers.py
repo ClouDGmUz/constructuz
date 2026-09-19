@@ -14,6 +14,7 @@ from rest_framework import serializers
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.money import format_minor
 from apps.core.serializers import PhoneField
+from apps.onboarding.models import AccessRequest
 from apps.users.serializers import UserSerializer
 
 User = get_user_model()
@@ -213,6 +214,30 @@ class OpsWebhookEventSerializer(serializers.ModelSerializer):
             "invoice_number",
             "processed_at",
             "created_at",
+        ]
+        read_only_fields = fields
+
+
+class OpsAccessRequestSerializer(serializers.ModelSerializer):
+    """An application from a number that is not on the product yet."""
+
+    full_name = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = AccessRequest
+        fields = [
+            "id",
+            "phone",
+            "company_name",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "note",
+            "status",
+            "telegram_id",
+            "created_at",
+            "reviewed_at",
         ]
         read_only_fields = fields
 

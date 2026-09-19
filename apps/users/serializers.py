@@ -82,6 +82,8 @@ class TokenPairSerializer(serializers.Serializer):
 
 class PhoneLoginStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=["pending", "confirmed", "expired", "failed"])
+    #: Present on `failed`: why, when the app can act on it.
+    reason = serializers.CharField(required=False)
     access = serializers.CharField(required=False)
     refresh = serializers.CharField(required=False)
     user = UserSerializer(required=False)
