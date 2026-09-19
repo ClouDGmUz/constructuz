@@ -242,6 +242,20 @@ class OpsAccessRequestSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ApproveAccessRequestSerializer(serializers.Serializer):
+    """What an operator may correct before provisioning an application.
+
+    Every field is optional: the applicant's own answers are the defaults, and
+    an operator only sends what they changed. The phone is never editable — it
+    is the number Telegram proved.
+    """
+
+    company_name = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+
 # --- responses that are not a model ----------------------------------------
 
 

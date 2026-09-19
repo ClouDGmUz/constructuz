@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
@@ -24,8 +25,21 @@ from apps.billing.models import Plan, Subscription, add_months
 from apps.billing.services import BillingError
 from apps.billing.services import cancel as billing_cancel
 from apps.billing.services import resume as billing_resume
+from apps.teams.models import Membership
+from apps.teams.roles import Role
+from apps.teams.services import create_team
 
 logger = logging.getLogger(__name__)
+User = get_user_model()
+
+
+class ProvisionError(Exception):
+    """Putting a customer on the product was refused; ``code`` says why."""
+
+    def __init__(self, message: str, code: str = "provision_failed", http_status: int = 400):
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
 
 
 def _actor_id(actor) -> str | None:
@@ -148,3 +162,61 @@ def resume(*, subscription: Subscription, actor=None) -> Subscription:
     result = billing_resume(team=subscription.team)
     logger.info("Subscription %s resumed by %s", subscription.pk, _actor_id(actor))
     return result
+
+
+@transaction.atomic
+def provision_account(
+    *,
+    phone: str,
+    company_name: str,
+    first_name: str = "",
+    last_name: str = "",
+    description: str = "",
+    actor=None,
+):
+    """Put a customer on the product: an account, a team, and a leader.
+
+    The only way in. Confirming a phone number in Telegram does not create an
+    account — the bot refuses a number nobody has provisioned — so the product
+    cannot be signed up for, only sold.
+
+    Shared by the console's provisioning form and by approving an access
+    request, which is the same act with the fields already filled in.
+
+    A number that already leads a team is refused: two companies behind one
+    login is a support call nobody wants, and the operator almost certainly
+    meant a different number.
+    """
+    user = User.objects.filter(phone=phone).first()
+
+    if user is not None and Membership.objects.filter(user=user, role=Role.LEADER).exists():
+        raise ProvisionError(
+            "That number already leads a team.", code="already_leads_a_team", http_status=409
+        )
+
+    created = user is None
+    if created:
+        user = User.objects.create(
+            phone=phone,
+            first_name=first_name,
+            last_name=last_name,
+        )
+        # No password: this account signs in through Telegram, and a password
+        # nobody set is a password nobody can lose.
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+    elif first_name or last_name:
+        user.first_name = first_name or user.first_name
+        user.last_name = last_name or user.last_name
+        user.save(update_fields=["first_name", "last_name"])
+
+    team = create_team(name=company_name, created_by=user, description=description)
+
+    logger.info(
+        "Provisioned %s for %s (new account: %s) by %s",
+        team.name,
+        user.phone,
+        created,
+        _actor_id(actor),
+    )
+    return user, team, created

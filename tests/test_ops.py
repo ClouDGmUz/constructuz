@@ -728,6 +728,83 @@ def test_access_requests_can_be_searched_by_company(ops_client):
     assert body["count"] == 1
 
 
+def test_approving_a_request_provisions_the_customer(ops_client):
+    from apps.onboarding.models import AccessRequest
+    from apps.teams.models import Team
+
+    application = AccessRequest.objects.create(
+        phone="+998901234567", company_name="Brigade 7", first_name="Aziz"
+    )
+
+    response = ops_client.post(reverse("ops:access-request-approve", args=[application.pk]))
+
+    assert response.status_code == 200, response.data
+    application.refresh_from_db()
+    assert application.status == AccessRequest.Status.APPROVED
+    assert application.reviewed_at is not None
+
+    user = User.objects.get(phone="+998901234567")
+    assert user.first_name == "Aziz"
+    team = Team.objects.get(name="Brigade 7")
+    assert team.memberships.get(user=user).role == "leader"
+    assert response.data["provisioned"]["user_created"] is True
+
+
+def test_approving_can_correct_the_company_name(ops_client):
+    from apps.onboarding.models import AccessRequest
+    from apps.teams.models import Team
+
+    application = AccessRequest.objects.create(phone="+998901234567", company_name="Typo")
+
+    response = ops_client.post(
+        reverse("ops:access-request-approve", args=[application.pk]),
+        {"company_name": "Brigade 7"},
+    )
+
+    assert response.status_code == 200, response.data
+    assert Team.objects.filter(name="Brigade 7").exists()
+    assert not Team.objects.filter(name="Typo").exists()
+
+
+def test_rejecting_a_request_grants_nothing(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    application = AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+
+    response = ops_client.post(reverse("ops:access-request-reject", args=[application.pk]))
+
+    assert response.status_code == 200, response.data
+    application.refresh_from_db()
+    assert application.status == AccessRequest.Status.REJECTED
+    assert not User.objects.filter(phone="+998901234567").exists()
+
+
+def test_a_reviewed_request_cannot_be_reviewed_again(ops_client):
+    from apps.onboarding.models import AccessRequest
+
+    application = AccessRequest.objects.create(phone="+998901234567", company_name="Brigade 7")
+    application.reject()
+
+    response = ops_client.post(reverse("ops:access-request-approve", args=[application.pk]))
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "already_reviewed"
+
+
+def test_approving_a_number_that_already_leads_is_refused(ops_client, user, monthly_plan):
+    from apps.onboarding.models import AccessRequest
+
+    _paid_team(user, monthly_plan)  # `user` now leads a team
+    application = AccessRequest.objects.create(phone=user.phone, company_name="Second company")
+
+    response = ops_client.post(reverse("ops:access-request-approve", args=[application.pk]))
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "already_leads_a_team"
+    application.refresh_from_db()
+    assert application.status == AccessRequest.Status.PENDING
+
+
 # --- the metric functions themselves ---------------------------------------
 
 
