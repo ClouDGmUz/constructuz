@@ -258,6 +258,27 @@ class SettleInvoiceSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
 
+# --- licence changes --------------------------------------------------------
+
+
+class ChangePlanSerializer(serializers.Serializer):
+    """Move a team onto another plan, by code."""
+
+    plan = serializers.CharField(max_length=50)
+
+
+class SetSeatsSerializer(serializers.Serializer):
+    """Set the seat quota directly, without raising an invoice."""
+
+    seats = serializers.IntegerField(min_value=0)
+
+
+class ExtendPeriodSerializer(serializers.Serializer):
+    """Grant access by pushing the paid-up date out."""
+
+    months = serializers.IntegerField(min_value=1, max_value=120)
+
+
 # --- provisioning ----------------------------------------------------------
 
 

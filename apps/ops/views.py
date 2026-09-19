@@ -37,8 +37,10 @@ from apps.teams.models import Membership
 from apps.teams.roles import Role
 from apps.teams.services import create_team
 
-from . import metrics
+from . import metrics, services
 from .serializers import (
+    ChangePlanSerializer,
+    ExtendPeriodSerializer,
     MoneyBucketSerializer,
     OpsInvoiceSerializer,
     OpsPlanSerializer,
@@ -49,6 +51,7 @@ from .serializers import (
     OverviewSerializer,
     ProvisionAccountSerializer,
     ProvisionedAccountSerializer,
+    SetSeatsSerializer,
     SettleInvoiceSerializer,
 )
 
@@ -139,6 +142,116 @@ class OpsSubscriptionViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
                 ),
             )
         )
+
+    @extend_schema(
+        request=ChangePlanSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description="Move a team onto another plan. The paid-up period is untouched.",
+    )
+    @action(detail=True, methods=["post"])
+    def plan(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = ChangePlanSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        plan = Plan.objects.filter(code=serializer.validated_data["plan"]).first()
+        if plan is None:
+            return Response(
+                {
+                    "error": {
+                        "code": "plan_not_found",
+                        "message": "No such plan.",
+                        "details": {},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            services.change_plan(subscription=subscription, plan=plan, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=SetSeatsSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description=(
+            "Set the seat quota directly, without an invoice. Refused below the "
+            "seats already in use."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def seats(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = SetSeatsSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            services.set_seats(
+                subscription=subscription,
+                seats=serializer.validated_data["seats"],
+                actor=request.user,
+            )
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=ExtendPeriodSerializer,
+        responses={200: OpsSubscriptionSerializer},
+        description=(
+            "Grant access by pushing the paid-up date out, without payment. A "
+            "lapsed or unpaid licence becomes active."
+        ),
+    )
+    @action(detail=True, methods=["post"])
+    def extend(self, request, pk=None):
+        subscription = self.get_object()
+        serializer = ExtendPeriodSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            services.extend_period(
+                subscription=subscription,
+                months=serializer.validated_data["months"],
+                actor=request.user,
+            )
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsSubscriptionSerializer},
+        description="Stop the licence renewing. The team keeps the time it has paid for.",
+    )
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        subscription = self.get_object()
+        try:
+            services.cancel_at_period_end(subscription=subscription, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    @extend_schema(
+        request=None,
+        responses={200: OpsSubscriptionSerializer},
+        description="Undo a scheduled cancellation that has not taken effect yet.",
+    )
+    @action(detail=True, methods=["post"])
+    def resume(self, request, pk=None):
+        subscription = self.get_object()
+        try:
+            services.resume(subscription=subscription, actor=request.user)
+        except BillingError as exc:
+            return _error(exc)
+        return Response(OpsSubscriptionSerializer(self._reread(subscription)).data)
+
+    def _reread(self, subscription: Subscription) -> Subscription:
+        """Fetch the row again so the annotations are current after a write."""
+        return self.get_queryset().get(pk=subscription.pk)
 
 
 @extend_schema(tags=["ops"])

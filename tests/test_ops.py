@@ -279,6 +279,146 @@ def test_listing_subscriptions_does_not_scale_its_queries_with_rows(
         assert ops_client.get(reverse("ops:subscription-list")).data["count"] == 10
 
 
+# --- licence management ----------------------------------------------------
+
+
+def test_the_subscription_detail_is_available(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    body = ops_client.get(reverse("ops:subscription-detail", args=[subscription.pk])).data
+    assert body["team"]["name"] == "Crew"
+    assert body["plan_code"] == "team"
+
+
+def test_an_operator_can_change_the_plan(ops_client, user, monthly_plan, yearly_plan):
+    team = _paid_team(user, monthly_plan, seats=6)
+    subscription = Subscription.objects.get(team=team)
+    before = subscription.current_period_end
+
+    response = ops_client.post(
+        reverse("ops:subscription-change-plan", args=[subscription.pk]),
+        {"plan": "team-yearly"},
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data["plan_code"] == "team-yearly"
+    subscription.refresh_from_db()
+    assert subscription.plan == yearly_plan
+    # A plan decides entitlement, not how long has been paid for.
+    assert subscription.current_period_end == before
+
+
+def test_changing_to_a_plan_that_is_off_sale_is_refused(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+    monthly_plan.is_active = False
+    monthly_plan.save(update_fields=["is_active"])
+
+    response = ops_client.post(
+        reverse("ops:subscription-change-plan", args=[subscription.pk]),
+        {"plan": "team"},
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "plan_inactive"
+
+
+def test_an_operator_can_set_the_seat_quota(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-set-seats", args=[subscription.pk]), {"seats": 9}
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data["seats"] == 9
+
+
+def test_the_quota_cannot_fall_below_the_seats_in_use(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    add_member_by_phone(team=team, phone="+998911110001", role="member", actor=user)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-set-seats", args=[subscription.pk]), {"seats": 1}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "seats_in_use"
+    subscription.refresh_from_db()
+    assert subscription.seats == 5
+
+
+def test_an_operator_can_extend_a_lapsed_licence(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    Subscription.objects.filter(team=team).update(
+        status=Subscription.Status.EXPIRED,
+        current_period_end=timezone.now() - timedelta(days=10),
+    )
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-extend", args=[subscription.pk]), {"months": 2}
+    )
+
+    assert response.status_code == 200, response.data
+    subscription.refresh_from_db()
+    # Granting access to a lapsed team is the point, so it becomes usable.
+    assert subscription.status == Subscription.Status.ACTIVE
+    assert subscription.current_period_end > timezone.now()
+
+
+def test_a_lifetime_licence_has_no_period_to_extend(ops_client, user):
+    forever = Plan.objects.create(
+        code="forever",
+        name="Forever",
+        currency="UZS",
+        price=50_000_000,
+        included_seats=5,
+        period=Plan.Period.LIFETIME,
+    )
+    team = _paid_team(user, forever)
+    subscription = Subscription.objects.get(team=team)
+
+    response = ops_client.post(
+        reverse("ops:subscription-extend", args=[subscription.pk]), {"months": 1}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "not_extendable"
+
+
+def test_an_operator_can_schedule_a_cancellation_and_resume_it(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    assert ops_client.post(
+        reverse("ops:subscription-cancel", args=[subscription.pk])
+    ).status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.cancel_at_period_end is True
+
+    assert ops_client.post(
+        reverse("ops:subscription-resume", args=[subscription.pk])
+    ).status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.cancel_at_period_end is False
+
+
+def test_a_normal_user_cannot_manage_a_licence(auth_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    subscription = Subscription.objects.get(team=team)
+
+    assert (
+        auth_client.post(
+            reverse("ops:subscription-cancel", args=[subscription.pk])
+        ).status_code
+        == 403
+    )
+
+
 # --- invoices --------------------------------------------------------------
 
 
