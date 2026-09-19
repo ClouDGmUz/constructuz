@@ -554,6 +554,8 @@ python manage.py tg_poll
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
 | POST | `/api/v1/ops/invoices/<id>/settle/` · `/void/` | **staff** | Confirm a payment · write one off |
 | GET/PATCH | `/api/v1/ops/plans/<code>/` | **staff** | The price list |
+| GET/POST | `/api/v1/ops/users/` | **staff** | Every account · add one by hand |
+| GET/PATCH | `/api/v1/ops/users/<id>/` | **staff** | One account · correct or switch it off |
 | GET | `/api/v1/ops/webhooks/` | **staff** | The callback log |
 | GET | `/api/v1/health/` · `/ready/` | – | Liveness · readiness |
 | GET | `/api/schema/` · `/api/docs/` · `/api/redoc/` | – | OpenAPI · Swagger · ReDoc |

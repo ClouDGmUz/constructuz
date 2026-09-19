@@ -45,6 +45,7 @@ from .serializers import (
     OpsInvoiceSerializer,
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
+    OpsUserCreateSerializer,
     OpsUserSerializer,
     OpsUserUpdateSerializer,
     OpsWebhookEventSerializer,
@@ -510,10 +511,10 @@ class OpsUserViewSet(
 ):
     """Every account on the deployment, customer and staff alike.
 
-    An operator may correct a name or email and switch an account off when a
-    customer leaves. They may not change a phone — it is the account's identity
-    — nor grant staff: handing out the console stays in the Django admin, where
-    it is recorded, rather than becoming a button here.
+    An operator may correct a name or email, switch an account off when a
+    customer leaves, and add one by hand. They may not change a phone — it is
+    the account's identity — nor grant staff: handing out the console stays in
+    the Django admin, where it is recorded, rather than becoming a button here.
     """
 
     serializer_class = OpsUserSerializer
@@ -532,6 +533,28 @@ class OpsUserViewSet(
         if self.request.method == "PATCH":
             return OpsUserUpdateSerializer
         return OpsUserSerializer
+
+    @extend_schema(
+        request=OpsUserCreateSerializer,
+        responses={201: OpsUserSerializer},
+        description=(
+            "Add an account by hand. It arrives with no team and no password: "
+            "the team a person works for is decided elsewhere, and the login is "
+            "Telegram, which the account can use as soon as its owner confirms "
+            "the number."
+        ),
+    )
+    def create(self, request, *args, **kwargs):
+        serializer = OpsUserCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            user = services.create_user_account(actor=request.user, **serializer.validated_data)
+        except services.ProvisionError as exc:
+            return _error(exc)
+
+        logger.info("Account %s created by hand by %s", user.pk, request.user.pk)
+        return Response(OpsUserSerializer(user).data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
         user = self.get_object()
