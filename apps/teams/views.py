@@ -47,7 +47,6 @@ from .serializers import (
 from .services import (
     TeamError,
     add_member_by_phone,
-    create_team,
     remove_member,
     revoke_invite,
     set_member_role,
@@ -94,6 +93,10 @@ class TeamViewSet(viewsets.ModelViewSet):
     # worse outcome than letting them go. POST is the transfer action.
     paywall_methods = frozenset({"POST", "PUT", "PATCH"})
 
+    # POST is the transfer action alone; creating a team is not on offer here.
+    # :func:`apps.teams.services.create_team` still exists and is still the one
+    # way a team is made — it is called from the supplier's provisioning
+    # endpoint, where deciding who gets to be on the product belongs.
     capability_map = {
         "GET": TEAM_VIEW,
         "PUT": TEAM_EDIT,
@@ -120,18 +123,9 @@ class TeamViewSet(viewsets.ModelViewSet):
         )
 
     def get_serializer_class(self):
-        if self.action in {"create", "update", "partial_update"}:
+        if self.action in {"update", "partial_update"}:
             return TeamWriteSerializer
         return TeamSerializer
-
-    def create(self, request, *args, **kwargs):
-        serializer = TeamWriteSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        team = create_team(created_by=request.user, **serializer.validated_data)
-        return Response(
-            TeamSerializer(team, context=self.get_serializer_context()).data,
-            status=status.HTTP_201_CREATED,
-        )
 
     def update(self, request, *args, **kwargs):
         team = self.get_object()

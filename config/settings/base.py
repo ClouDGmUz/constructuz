@@ -52,6 +52,9 @@ LOCAL_APPS = [
     "apps.teams",
     # After teams: billing hangs off a team and listens for new ones.
     "apps.billing",
+    # After both: a client belongs to a team, and writing one is behind the
+    # paywall.
+    "apps.crm",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -205,6 +208,13 @@ SPECTACULAR_SETTINGS = {
         "PaymentStatusEnum": "apps.billing.models.PaymentStatus.choices",
         "WebhookEventStatusEnum": "apps.billing.models.WebhookEventStatus.choices",
         "BillingPeriodEnum": "apps.billing.models.BillingPeriod.choices",
+        "ClientKindEnum": "apps.crm.models.ClientKindChoices.choices",
+        "ClientStatusEnum": "apps.crm.models.ClientStatusChoices.choices",
+        "ClientSourceEnum": "apps.crm.models.ClientSourceChoices.choices",
+        "ClientNoteKindEnum": "apps.crm.models.NoteKindChoices.choices",
+        "ClientCurrencyEnum": "apps.crm.models.CurrencyChoices.choices",
+        "LedgerEntryKindEnum": "apps.crm.models.LedgerEntryKindChoices.choices",
+        "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
     },
 }
 
@@ -253,6 +263,12 @@ PHONE_LOGIN_CODE_TTL = env.int("PHONE_LOGIN_CODE_TTL", 300)  # seconds
 PHONE_LOGIN_MAX_ATTEMPTS = env.int("PHONE_LOGIN_MAX_ATTEMPTS", 5)
 PHONE_LOGIN_RATE_WINDOW = env.int("PHONE_LOGIN_RATE_WINDOW", 3600)  # seconds
 PHONE_LOGIN_RATE_MAX = env.int("PHONE_LOGIN_RATE_MAX", 5)  # sessions per phone per window
+
+# --- CRM -------------------------------------------------------------------
+
+# ISO-3166 alpha-2 code new clients are created in. Blank leaves the field
+# empty and the client picks.
+DEFAULT_COUNTRY = env("DEFAULT_COUNTRY", default="UZ")
 
 # --- Billing ---------------------------------------------------------------
 

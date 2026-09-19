@@ -10,7 +10,9 @@ from .views import TeamInviteViewSet, TeamMemberViewSet, TeamViewSet
 
 app_name = "teams"
 
-team_list = TeamViewSet.as_view({"get": "list", "post": "create"})
+# No POST: a team is not something a customer creates. One arrives with the
+# account, from POST /ops/accounts/, and the person it arrives with leads it.
+team_list = TeamViewSet.as_view({"get": "list"})
 team_detail = TeamViewSet.as_view(
     {"get": "retrieve", "patch": "partial_update", "put": "update", "delete": "destroy"}
 )

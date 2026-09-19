@@ -2,6 +2,7 @@
 
 from django.urls import include, path
 
+from apps.crm.me_views import MyCalendarView, MyClientsView
 from apps.teams.views import MyMembershipsView
 
 urlpatterns = [
@@ -9,7 +10,13 @@ urlpatterns = [
     path("auth/", include("apps.users.urls")),
     path("telegram/", include("apps.telegram.urls")),
     path("teams/", include("apps.teams.urls")),
+    # Nested under a team on purpose: a client has no meaning outside the team
+    # that owns it, and the team id in the path is what every query scopes to.
+    path("teams/<uuid:team_pk>/clients/", include("apps.crm.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),
+    # The dashboard's two reads. Cross-team on purpose: see apps/crm/me_views.py.
+    path("me/clients/", MyClientsView.as_view(), name="my-clients"),
+    path("me/calendar/", MyCalendarView.as_view(), name="my-calendar"),
 ]

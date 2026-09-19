@@ -13,6 +13,7 @@ from .views import (
     OpsSubscriptionViewSet,
     OpsWebhookEventViewSet,
     OverviewView,
+    ProvisionAccountView,
     RevenueView,
 )
 
@@ -33,6 +34,8 @@ webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
+    # The only way onto the product: see ProvisionAccountView.
+    path("accounts/", ProvisionAccountView.as_view(), name="provision-account"),
     path("revenue/", RevenueView.as_view(), name="revenue"),
     path("subscriptions/", subscription_list, name="subscription-list"),
     path("subscriptions/<uuid:pk>/", subscription_detail, name="subscription-detail"),

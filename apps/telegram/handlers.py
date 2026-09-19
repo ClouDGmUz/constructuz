@@ -9,6 +9,12 @@ Security rules enforced here:
    mismatch fails the session rather than silently logging the sender in.
 3. ``/start`` payloads are looked up as opaque nonces and must belong to an
    open (pending, unexpired) session.
+4. Confirming a number does not create an account. The product is sold, not
+   signed up for: an account exists because the supplier provisioned it, or
+   because a team leader held a place for that number. A number that is
+   neither is refused here — at the point where the person has already proven
+   the number is theirs, so nothing is disclosed to a stranger probing the
+   login form.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import logging
 from django.db import transaction
 
 from apps.core.phone import InvalidPhoneNumber, normalize_phone, phones_match
+from apps.teams.models import Invite
 from apps.users.models import PhoneLoginSession, User
 from apps.users.signals import phone_confirmed
 
@@ -41,6 +48,11 @@ MISMATCH = (
 CONFIRMED = "✅ You're signed in as <b>{phone}</b>. You can return to the app."
 NOT_A_LOGIN = "Nothing to confirm right now. Start a login in the app first."
 FOREIGN_CONTACT = "Please share *your own* contact using the button, not someone else's."
+NOT_PROVISIONED = (
+    "This number isn't set up yet, so I can't sign you in.\n\n"
+    "Ask whoever arranged your access to add <b>{phone}</b>, or ask your team "
+    "leader to add you to their team."
+)
 
 
 def handle_update(update: dict) -> None:
@@ -138,7 +150,13 @@ def _handle_contact(message: dict) -> None:
         _reply(message, MISMATCH, reply_markup=remove_keyboard())
         return
 
+    # Rule 4: an account has to exist, or have been invited into existence.
     user = bind_user(phone=phone, telegram_id=sender_id, message=message)
+    if user is None:
+        session.fail()
+        _reply(message, NOT_PROVISIONED.format(phone=phone), reply_markup=remove_keyboard())
+        return
+
     session.confirm(user=user, telegram_id=sender_id)
 
     # Lets other apps react to a freshly proven phone number — the teams app
@@ -148,22 +166,35 @@ def _handle_contact(message: dict) -> None:
 
 
 @transaction.atomic
-def bind_user(*, phone: str, telegram_id: int, message: dict) -> User:
-    """Fetch or create the account for ``phone`` and bind it to ``telegram_id``.
+def bind_user(*, phone: str, telegram_id: int, message: dict) -> User | None:
+    """Bind ``phone``'s account to ``telegram_id``, or return None.
+
+    An account is created here only for a number a team leader has already
+    invited: the place was held for them, and making them wait for a second
+    person to act would strand somebody who was told to install the app. Any
+    other unknown number gets nothing — no row, no partial account to clean up
+    later — because in this product an account is something the supplier
+    provisions.
 
     If the Telegram account was previously bound to a different phone, the old
     binding is cleared so ``telegram_id`` stays unique.
     """
     sender = message.get("from", {})
-    user, created = User.objects.select_for_update().get_or_create(
-        phone=phone,
-        defaults={
-            "is_phone_verified": True,
-            "first_name": (sender.get("first_name") or "")[:150],
-            "last_name": (sender.get("last_name") or "")[:150],
-            "telegram_username": (sender.get("username") or "")[:64],
-        },
-    )
+    user = User.objects.select_for_update().filter(phone=phone).first()
+    created = False
+
+    if user is None:
+        if not Invite.objects.filter(phone=phone, status=Invite.Status.PENDING).exists():
+            return None
+        user = User.objects.create(
+            phone=phone,
+            is_phone_verified=True,
+            first_name=(sender.get("first_name") or "")[:150],
+            last_name=(sender.get("last_name") or "")[:150],
+            telegram_username=(sender.get("username") or "")[:64],
+        )
+        created = True
+
     if created:
         user.set_unusable_password()
 

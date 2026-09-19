@@ -35,6 +35,25 @@ MEMBER_SET_ROLE = "member.set_role"
 INVITE_VIEW = "invite.view"
 INVITE_REVOKE = "invite.revoke"
 
+# Clients. A crew that cannot record who it is building for would keep the
+# customer list in a phone, so a member may read, create and update clients.
+# What a member may not do is decide who owns a relationship or take a client
+# out of the list — both are management decisions with no way back through the
+# same screen.
+CLIENT_VIEW = "client.view"
+CLIENT_CREATE = "client.create"
+CLIENT_EDIT = "client.edit"
+CLIENT_ASSIGN = "client.assign"
+CLIENT_ARCHIVE = "client.archive"
+
+# The client ledger: contract sums, instalments, payments received. Leader
+# only, by the same reasoning as the billing capabilities below — a foreman has
+# no business knowing what a customer is paying, and no way to record that
+# money arrived. Granting a member `ledger.view` is one line here if a team
+# wants an estimator who can see it.
+LEDGER_VIEW = "ledger.view"
+LEDGER_MANAGE = "ledger.manage"
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -52,6 +71,13 @@ ALL_CAPABILITIES = frozenset(
         MEMBER_SET_ROLE,
         INVITE_VIEW,
         INVITE_REVOKE,
+        CLIENT_VIEW,
+        CLIENT_CREATE,
+        CLIENT_EDIT,
+        CLIENT_ASSIGN,
+        CLIENT_ARCHIVE,
+        LEDGER_VIEW,
+        LEDGER_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
     }
@@ -59,8 +85,11 @@ ALL_CAPABILITIES = frozenset(
 
 CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
-    # A member can see the team and who is in it, and nothing else.
-    Role.MEMBER: frozenset({TEAM_VIEW, MEMBER_VIEW}),
+    # A member can see the team and who is in it, and keep the client list
+    # up to date. Nothing else.
+    Role.MEMBER: frozenset(
+        {TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT}
+    ),
 }
 
 

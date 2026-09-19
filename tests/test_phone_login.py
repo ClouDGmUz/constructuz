@@ -46,7 +46,7 @@ def test_start_rejects_invalid_phone(api_client, bot):
     assert "phone" in response.data["error"]["details"]
 
 
-def test_full_link_flow_creates_and_authenticates_user(api_client, bot):
+def test_full_link_flow_authenticates_a_provisioned_account(api_client, bot, user):
     session_id = start(api_client).data["session_id"]
     session = PhoneLoginSession.objects.get(pk=session_id)
 
@@ -61,13 +61,13 @@ def test_full_link_flow_creates_and_authenticates_user(api_client, bot):
     assert response.data["access"] and response.data["refresh"]
     assert response.data["user"]["phone"] == PHONE
 
-    user = User.objects.get(phone=PHONE)
+    user.refresh_from_db()
     assert user.telegram_id == TELEGRAM_ID
     assert user.is_phone_verified
     assert not user.has_usable_password()
 
 
-def test_issued_tokens_authenticate_subsequent_requests(api_client, bot):
+def test_issued_tokens_authenticate_subsequent_requests(api_client, bot, user):
     session_id = start(api_client).data["session_id"]
     session = PhoneLoginSession.objects.get(pk=session_id)
     handle_update(telegram_message(f"/start {session.nonce}"))
@@ -80,7 +80,7 @@ def test_issued_tokens_authenticate_subsequent_requests(api_client, bot):
     assert me.data["phone"] == PHONE
 
 
-def test_session_tokens_are_single_use(api_client, bot):
+def test_session_tokens_are_single_use(api_client, bot, user):
     session_id = start(api_client).data["session_id"]
     session = PhoneLoginSession.objects.get(pk=session_id)
     handle_update(telegram_message(f"/start {session.nonce}"))

@@ -66,8 +66,14 @@ def test_leader_has_every_capability():
     assert role_can(Role.LEADER, "team.delete")
 
 
-def test_member_can_only_view():
-    assert capabilities_for(Role.MEMBER) == {"team.view", "member.view"}
+def test_member_can_only_view_the_team_and_keep_the_client_list():
+    assert capabilities_for(Role.MEMBER) == {
+        "team.view",
+        "member.view",
+        "client.view",
+        "client.create",
+        "client.edit",
+    }
     assert not role_can(Role.MEMBER, "member.add")
     assert not role_can(Role.MEMBER, "team.edit")
     assert not role_can(Role.MEMBER, "team.transfer")
@@ -274,11 +280,14 @@ def test_a_person_can_lead_one_team_and_serve_in_another(leader, member):
 # --- API --------------------------------------------------------------------
 
 
-def test_create_team_endpoint(api_client, leader):
+def test_a_customer_cannot_create_a_team(api_client, leader):
+    """A team arrives with the account, from the supplier's provisioning call.
+
+    Nobody signs themselves up for this product, so there is no endpoint that
+    would let somebody give themselves a second company.
+    """
     response = auth(api_client, leader).post(reverse("teams:team-list"), {"name": "Crew 3"})
-    assert response.status_code == 201, response.data
-    assert response.data["my_role"] == Role.LEADER
-    assert response.data["leader"]["phone"] == LEADER_PHONE
+    assert response.status_code == 405
 
 
 def test_list_only_returns_my_teams(api_client, leader, outsider):
