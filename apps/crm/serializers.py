@@ -188,12 +188,35 @@ class ClientImportErrorSerializer(serializers.Serializer):
     message = serializers.CharField()
 
 
+class ClientImportRowSerializer(serializers.Serializer):
+    """One row a preview would write, named so a person can recognise it."""
+
+    row = serializers.IntegerField()
+    action = serializers.ChoiceField(choices=["create", "update"])
+    name = serializers.CharField()
+    phone = serializers.CharField()
+    external_ref = serializers.CharField()
+
+
 class ClientImportResultSerializer(serializers.Serializer):
-    """What an import did, with per-row refusals rather than one failure."""
+    """What an import did, with per-row refusals rather than one failure.
+
+    On a `dry_run` the same counts describe what *would* happen, plus a sample
+    of the rows in `preview`; nothing is written.
+    """
 
     created = serializers.IntegerField()
     updated = serializers.IntegerField()
+    skipped = serializers.IntegerField(
+        help_text="Blank rows, which are neither written nor refused."
+    )
     errors = ClientImportErrorSerializer(many=True)
+    preview = ClientImportRowSerializer(
+        many=True, required=False, help_text="Only present for a dry run."
+    )
+    truncated = serializers.BooleanField(
+        required=False, help_text="True when the preview sample is not the whole file."
+    )
 
 
 # ---------------------------------------------------------------------------

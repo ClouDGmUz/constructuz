@@ -56,13 +56,17 @@ class CrmError(Exception):
 
 
 @transaction.atomic
-def create_client(*, team, actor, owner=None, **fields) -> Client:
+def create_client(*, team, actor, owner=None, unique_index=None, **fields) -> Client:
     """Create a client for ``team``.
 
     Naming an ``owner`` needs the assign capability, so a member creates the
     client unassigned and a leader picks up who it belongs to. Silently
     dropping the owner instead would be worse: the caller would be told the
     assignment happened when it had not.
+
+    ``unique_index`` is a :class:`TeamClientIndex` a bulk caller already holds.
+    Passing it turns two existence queries per row into one pass over a
+    snapshot; the database constraints still decide under a race.
     """
     data = _clean(fields)
     if not data.get("name"):
@@ -73,11 +77,11 @@ def create_client(*, team, actor, owner=None, **fields) -> Client:
         _assert_team_member(team=team, user=owner)
 
     client = Client(team=team, created_by=actor, owner=owner, **data)
-    return _save(client)
+    return _save(client, index=unique_index)
 
 
 @transaction.atomic
-def update_client(*, client: Client, actor, owner=..., **fields) -> Client:
+def update_client(*, client: Client, actor, owner=..., unique_index=None, **fields) -> Client:
     """Update a client in place.
 
     ``owner`` is a sentinel-defaulted keyword so that "leave the owner alone",
@@ -100,7 +104,7 @@ def update_client(*, client: Client, actor, owner=..., **fields) -> Client:
             _assert_team_member(team=client.team, user=owner)
         client.owner = owner
 
-    return _save(client)
+    return _save(client, index=unique_index)
 
 
 @transaction.atomic
@@ -217,7 +221,78 @@ DUPLICATE_PHONE_MESSAGE = (
 DUPLICATE_REF_MESSAGE = "Another client on this team already uses that reference."
 
 
-def _save(client: Client) -> Client:
+class TeamClientIndex:
+    """One team's taken phones and references, read once and kept current.
+
+    An import asks "is this phone taken?" and "is this reference taken?" for
+    every row. Asking the database each time is two queries per row, which is
+    the difference between an import that scales and one that does not. This
+    holds the snapshot those questions are answered from and updates it as rows
+    are written.
+
+    It is not the authority. Two requests can pass the check at the same
+    instant, and the partial unique indexes in :mod:`.models` are what actually
+    decide; :func:`_save` still translates their verdict.
+    """
+
+    def __init__(self, team):
+        self.team = team
+        self._phones: dict[str, object] = {}
+        self._refs: dict[str, object] = {}
+        self._held: dict[object, tuple[str, str]] = {}
+        for pk, phone, reference in Client.objects.filter(team=team).values_list(
+            "pk", "phone", "external_ref"
+        ):
+            self._held[pk] = (phone, reference)
+            if phone:
+                self._phones.setdefault(phone, pk)
+            if reference:
+                self._refs.setdefault(reference, pk)
+
+    def check(self, client: Client) -> None:
+        """Raise the same refusal ``_assert_unique`` would, without a query."""
+        if client.phone:
+            holder = self._phones.get(client.phone)
+            if holder is not None and holder != client.pk:
+                raise CrmError(DUPLICATE_PHONE_MESSAGE, code="duplicate_phone")
+        if client.external_ref:
+            holder = self._refs.get(client.external_ref)
+            if holder is not None and holder != client.pk:
+                raise CrmError(DUPLICATE_REF_MESSAGE, code="duplicate_reference")
+
+    def remember(self, client: Client) -> None:
+        """Record what ``client`` now holds, releasing whatever it held before.
+
+        The release matters on update: a client whose phone changed must stop
+        reserving the old one, or a later row reusing it would be refused
+        against a number nobody holds any more.
+        """
+        previous = self._held.get(client.pk)
+        if previous:
+            old_phone, old_ref = previous
+            if old_phone and self._phones.get(old_phone) == client.pk:
+                del self._phones[old_phone]
+            if old_ref and self._refs.get(old_ref) == client.pk:
+                del self._refs[old_ref]
+
+        if client.phone:
+            self._phones[client.phone] = client.pk
+        if client.external_ref:
+            self._refs[client.external_ref] = client.pk
+        self._held[client.pk] = (client.phone, client.external_ref)
+
+    def reference_holder(self, reference: str):
+        """The primary key already holding ``reference``, or ``None``.
+
+        Lets an importer decide "update" against the snapshot it is already
+        carrying, rather than asking the table once more per row.
+        """
+        if not reference:
+            return None
+        return self._refs.get(reference)
+
+
+def _save(client: Client, *, index: TeamClientIndex | None = None) -> Client:
     """Save, turning the partial unique indexes into readable refusals.
 
     Two passes, because neither alone is enough. The look-up names the problem
@@ -225,8 +300,14 @@ def _save(client: Client) -> Client:
     already on the list, possibly on a client that was archived. The constraint
     is what truly decides, since two requests can pass the look-up at the same
     instant, so its verdict is translated as well.
+
+    When an ``index`` is supplied it answers the look-up for a bulk caller; the
+    constraint pass is unchanged, because it is the one that is never optional.
     """
-    _assert_unique(client)
+    if index is None:
+        _assert_unique(client)
+    else:
+        index.check(client)
     try:
         client.save()
     except IntegrityError as exc:
@@ -237,6 +318,8 @@ def _save(client: Client) -> Client:
         if "unique_client_ref_per_team" in message or "crm_client.external_ref" in message:
             raise CrmError(DUPLICATE_REF_MESSAGE, code="duplicate_reference") from exc
         raise
+    if index is not None:
+        index.remember(client)
     return client
 
 
