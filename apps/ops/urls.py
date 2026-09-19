@@ -12,6 +12,7 @@ from .views import (
     OpsInvoiceViewSet,
     OpsPlanViewSet,
     OpsSubscriptionViewSet,
+    OpsTeamViewSet,
     OpsUserViewSet,
     OpsWebhookEventViewSet,
     OverviewView,
@@ -39,8 +40,13 @@ plan_detail = OpsPlanViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 
 webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
+team_list = OpsTeamViewSet.as_view({"get": "list"})
+team_detail = OpsTeamViewSet.as_view({"get": "retrieve"})
+
 user_list = OpsUserViewSet.as_view({"get": "list", "post": "create"})
 user_detail = OpsUserViewSet.as_view({"get": "retrieve", "patch": "partial_update"})
+user_link_team = OpsUserViewSet.as_view({"post": "link_team"})
+user_unlink_team = OpsUserViewSet.as_view({"delete": "unlink_team"})
 
 access_request_list = OpsAccessRequestViewSet.as_view({"get": "list"})
 access_request_detail = OpsAccessRequestViewSet.as_view({"get": "retrieve"})
@@ -74,8 +80,16 @@ urlpatterns = [
     path("plans/", plan_list, name="plan-list"),
     path("plans/<slug:code>/", plan_detail, name="plan-detail"),
     path("webhooks/", webhook_list, name="webhook-list"),
+    path("teams/", team_list, name="team-list"),
+    path("teams/<uuid:pk>/", team_detail, name="team-detail"),
     path("users/", user_list, name="user-list"),
     path("users/<uuid:pk>/", user_detail, name="user-detail"),
+    path("users/<uuid:pk>/teams/", user_link_team, name="user-link-team"),
+    path(
+        "users/<uuid:pk>/teams/<uuid:team_id>/",
+        user_unlink_team,
+        name="user-unlink-team",
+    ),
     path("requests/", access_request_list, name="access-request-list"),
     path("requests/<uuid:pk>/", access_request_detail, name="access-request-detail"),
     path(

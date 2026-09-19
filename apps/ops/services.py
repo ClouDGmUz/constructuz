@@ -22,12 +22,12 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.billing.models import Plan, Subscription, add_months
-from apps.billing.services import BillingError
+from apps.billing.services import BillingError, subscription_for
 from apps.billing.services import cancel as billing_cancel
 from apps.billing.services import resume as billing_resume
-from apps.teams.models import Membership
+from apps.teams.models import Invite, Membership, Team
 from apps.teams.roles import Role
-from apps.teams.services import create_team
+from apps.teams.services import TeamError, create_team, remove_member
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -270,3 +270,83 @@ def create_user_account(
 
     logger.info("Created account %s by %s", user.phone, _actor_id(actor))
     return user
+
+
+@transaction.atomic
+def create_team_for_user(*, user, name: str, description: str = "", actor=None) -> Team:
+    """Give an existing account a team of its own, with them leading it.
+
+    The same act as :func:`provision_account`, minus creating the account, and
+    it keeps that function's one refusal: a number that already leads a team is
+    turned away, because two companies behind one login is a support call
+    nobody wants and the operator almost certainly meant a different person.
+    """
+    if Membership.objects.filter(user=user, role=Role.LEADER).exists():
+        raise ProvisionError(
+            "That account already leads a team.", code="already_leads_a_team", http_status=409
+        )
+
+    team = create_team(name=name, created_by=user, description=description)
+    logger.info("Team %s created for %s by %s", team.pk, user.pk, _actor_id(actor))
+    return team
+
+
+@transaction.atomic
+def attach_to_team(*, user, team: Team, role: str = Role.MEMBER, actor=None) -> Membership:
+    """Put an existing account on an existing team.
+
+    The operator's counterpart to a leader inviting somebody, and it differs in
+    the one way the console always differs: the paywall does not apply. A team
+    that has not paid, or has lapsed, can still be corrected by hand — but the
+    seat quota still holds, because ``set_seats`` refuses to drop a quota below
+    the seats in use and an operator adding a member past it would break that
+    invariant from the other side. Sell or comp the seats first.
+
+    Leadership is not on offer here: a team already has a leader, and the role
+    moves only through the transfer endpoint.
+    """
+    if role != Role.MEMBER:
+        raise ProvisionError(
+            "A team has one leader. Add the person as a member, then transfer.",
+            code="leader_exists",
+        )
+
+    # Lock the team, so two operators adding the last seat cannot both win.
+    Team.objects.select_for_update().filter(pk=team.pk).first()
+
+    if Membership.objects.filter(team=team, user=user).exists():
+        raise ProvisionError(
+            "That account is already on this team.", code="already_member", http_status=409
+        )
+
+    subscription = subscription_for(team)
+    if subscription is not None and subscription.seats_available < 1:
+        raise ProvisionError(
+            f"This team has paid for {subscription.seats} seat(s) and is using "
+            f"{subscription.seats_used}. Raise the seat count first.",
+            code="seat_limit_reached",
+            http_status=409,
+        )
+
+    membership = Membership.objects.create(team=team, user=user, role=role, added_by=actor)
+    # A number invited to this team and not yet accepted is now redundant.
+    Invite.objects.filter(team=team, phone=user.phone, status=Invite.Status.PENDING).update(
+        status=Invite.Status.ACCEPTED, accepted_at=timezone.now(), accepted_by=user
+    )
+    logger.info("Account %s added to team %s by %s", user.pk, team.pk, _actor_id(actor))
+    return membership
+
+
+@transaction.atomic
+def detach_from_team(*, user, team: Team, actor=None) -> None:
+    """Take an account off a team.
+
+    Delegates to the teams service, so the leader stays protected here exactly
+    as it is for a customer: removing the leader would leave the team with
+    nobody able to administer it, and transfer comes first.
+    """
+    try:
+        remove_member(team=team, user=user, actor=actor)
+    except TeamError as exc:
+        raise ProvisionError(str(exc), code=exc.code, http_status=409) from exc
+    logger.info("Account %s removed from team %s by %s", user.pk, team.pk, _actor_id(actor))

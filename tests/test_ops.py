@@ -18,6 +18,7 @@ from django.utils import timezone
 from apps.billing.models import Invoice, Payment, Plan, Subscription, WebhookEvent
 from apps.billing.services import mark_invoice_paid, purchase_seats, subscribe
 from apps.ops import metrics
+from apps.teams.models import Invite, Membership, Team
 from apps.teams.services import add_member_by_phone, create_team
 
 pytestmark = pytest.mark.django_db
@@ -868,3 +869,203 @@ def test_monthly_value_of_a_plan_with_extra_seats(user, monthly_plan):
     assert metrics.monthly_value(subscription) == (
         monthly_plan.price + monthly_plan.seat_price * 4
     )
+
+
+# --- a user's teams --------------------------------------------------------
+
+
+def test_an_operator_can_put_an_account_on_a_team(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    joiner = User.objects.create_user(phone="+998901112244")
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[joiner.pk]), {"team_id": str(team.pk)}
+    )
+
+    assert response.status_code == 201, response.data
+    assert response.data["team"]["name"] == team.name
+    assert response.data["role"] == "member"
+    assert Membership.objects.filter(team=team, user=joiner, role="member").exists()
+
+
+def test_linking_an_account_accepts_the_invite_it_already_had(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    add_member_by_phone(team=team, phone="+998901112244", role="member", actor=user)
+    joiner = User.objects.create_user(phone="+998901112244")
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[joiner.pk]), {"team_id": str(team.pk)}
+    )
+
+    assert response.status_code == 201, response.data
+    invite = Invite.objects.get(team=team, phone="+998901112244")
+    assert invite.status == Invite.Status.ACCEPTED
+    assert invite.accepted_by == joiner
+
+
+def test_linking_an_account_twice_is_refused(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[user.pk]), {"team_id": str(team.pk)}
+    )
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "already_member"
+
+
+def test_linking_is_refused_when_the_seats_are_all_used(ops_client, user, monthly_plan):
+    """The console may comp a licence; it may not overfill one.
+
+    ``set_seats`` refuses to drop a quota below the seats in use, so adding a
+    member past the quota would break the same invariant from the other side.
+    """
+    team = _paid_team(user, monthly_plan, seats=5)
+    # The leader plus four fills the five the plan includes.
+    for tail in range(4):
+        add_member_by_phone(team=team, phone=f"+99890111000{tail}", role="member", actor=user)
+    joiner = User.objects.create_user(phone="+998901112244")
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[joiner.pk]), {"team_id": str(team.pk)}
+    )
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "seat_limit_reached"
+    assert not Membership.objects.filter(team=team, user=joiner).exists()
+
+
+def test_linking_works_on_a_team_that_has_never_paid(ops_client, user):
+    """No subscription is a support case, not a wall: the operator is fixing it."""
+    team = create_team(name="Unlicensed", created_by=user)
+    Subscription.objects.filter(team=team).delete()
+    joiner = User.objects.create_user(phone="+998901112244")
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[joiner.pk]), {"team_id": str(team.pk)}
+    )
+
+    assert response.status_code == 201, response.data
+    assert Membership.objects.filter(team=team, user=joiner).exists()
+
+
+def test_an_operator_can_create_a_team_for_an_account(ops_client, user):
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[user.pk]),
+        {"team_name": "Brigade 12", "description": "Tashkent"},
+    )
+
+    assert response.status_code == 201, response.data
+    assert response.data["role"] == "leader"
+    team = Team.objects.get(name="Brigade 12")
+    assert team.leader == user
+    assert team.description == "Tashkent"
+
+
+def test_creating_a_second_team_to_lead_is_refused(ops_client, user):
+    create_team(name="Crew", created_by=user)
+
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[user.pk]), {"team_name": "Another"}
+    )
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "already_leads_a_team"
+    assert not Team.objects.filter(name="Another").exists()
+
+
+def test_linking_needs_exactly_one_of_a_team_and_a_name(ops_client, user):
+    url = reverse("ops:user-link-team", args=[user.pk])
+    team = create_team(name="Crew", created_by=user)
+
+    assert ops_client.post(url, {}).status_code == 400
+    assert ops_client.post(url, {"team_id": str(team.pk), "team_name": "Both"}).status_code == 400
+
+
+def test_linking_reports_a_team_that_does_not_exist(ops_client, user):
+    response = ops_client.post(
+        reverse("ops:user-link-team", args=[user.pk]),
+        {"team_id": "00000000-0000-0000-0000-000000000000"},
+    )
+
+    assert response.status_code == 404
+    assert response.data["error"]["code"] == "not_found"
+
+
+def test_an_operator_can_take_an_account_off_a_team(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan, seats=5)
+    joiner = User.objects.create_user(phone="+998901112244")
+    add_member_by_phone(team=team, phone=joiner.phone, role="member", actor=user)
+
+    response = ops_client.delete(reverse("ops:user-unlink-team", args=[joiner.pk, team.pk]))
+
+    assert response.status_code == 204
+    assert not Membership.objects.filter(team=team, user=joiner).exists()
+    # The team itself is untouched - only the place on it went.
+    assert Team.objects.filter(pk=team.pk).exists()
+
+
+def test_the_leader_cannot_be_taken_off_their_team(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+
+    response = ops_client.delete(reverse("ops:user-unlink-team", args=[user.pk, team.pk]))
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "leader_protected"
+    assert Membership.objects.filter(team=team, user=user, role="leader").exists()
+
+
+def test_unlinking_someone_who_is_not_on_the_team_is_refused(ops_client, user, monthly_plan):
+    team = _paid_team(user, monthly_plan)
+    stranger = User.objects.create_user(phone="+998901112244")
+
+    response = ops_client.delete(reverse("ops:user-unlink-team", args=[stranger.pk, team.pk]))
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "not_a_member"
+
+
+def test_a_normal_user_cannot_move_accounts_between_teams(auth_client, user):
+    team = create_team(name="Crew", created_by=user)
+    other = User.objects.create_user(phone="+998901112244")
+
+    linked = auth_client.post(
+        reverse("ops:user-link-team", args=[other.pk]), {"team_id": str(team.pk)}
+    )
+    unlinked = auth_client.delete(reverse("ops:user-unlink-team", args=[user.pk, team.pk]))
+
+    assert linked.status_code == 403
+    assert unlinked.status_code == 403
+
+
+def test_the_console_lists_teams_to_pick_from(ops_client, user, monthly_plan):
+    _paid_team(user, monthly_plan, name="Paying")
+    other = User.objects.create_user(phone="+998901112244", first_name="Bek")
+    create_team(name="Unlicensed", created_by=other)
+
+    body = ops_client.get(reverse("ops:team-list")).data
+
+    names = [row["name"] for row in body["results"]]
+    # A team with no licence never reaches the subscriptions screen; it has to
+    # be pickable here, or an operator cannot put anybody on it.
+    assert names == ["Paying", "Unlicensed"]
+    unlicensed = body["results"][1]
+    assert unlicensed["leader_phone"] == other.phone
+    assert unlicensed["leader_name"] == "Bek"
+    assert unlicensed["member_count"] == 1
+
+
+def test_teams_can_be_searched_by_name_and_by_member_phone(ops_client, user):
+    create_team(name="Brigade 12", created_by=user)
+    other = User.objects.create_user(phone="+998901112244")
+    create_team(name="Crew", created_by=other)
+
+    by_name = ops_client.get(reverse("ops:team-list"), {"search": "brigade"}).data
+    assert [row["name"] for row in by_name["results"]] == ["Brigade 12"]
+
+    by_phone = ops_client.get(reverse("ops:team-list"), {"search": other.phone}).data
+    assert [row["name"] for row in by_phone["results"]] == ["Crew"]
+
+
+def test_a_normal_user_cannot_list_every_team(auth_client):
+    assert auth_client.get(reverse("ops:team-list")).status_code == 403
