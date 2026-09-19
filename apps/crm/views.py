@@ -12,8 +12,9 @@ from __future__ import annotations
 
 from django.contrib.auth import get_user_model
 from django.db.models import Count, Max, Prefetch
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -35,8 +36,8 @@ from .excel import (
     XLSX_CONTENT_TYPE,
     SpreadsheetError,
     client_template,
-    export_clients,
     import_clients,
+    iter_client_export,
 )
 from .filters import ClientFilter
 from .models import Client, ClientContact, ClientNote
@@ -64,6 +65,10 @@ from .services import (
 )
 
 User = get_user_model()
+
+#: A spreadsheet of clients is small; anything this size is a mistake or a
+#: denial-of-service attempt, and is refused before it is read into memory.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 def _error(exc: CrmError, http_status: int = status.HTTP_400_BAD_REQUEST) -> Response:
@@ -303,20 +308,37 @@ class ClientViewSet(TeamScopedViewSet):
         description=(
             "The list as an .xlsx workbook. Takes the same filters, search and "
             "ordering as the list itself, so a download is exactly the page the "
-            "caller was looking at. Reads are never behind the paywall."
+            "caller was looking at. Reads are never behind the paywall.\n\n"
+            "The workbook is streamed: rows are written as they are read, so a "
+            "team with a very large list can download it without the server "
+            "holding the whole file in memory."
         ),
     )
     @action(detail=False, methods=["get"])
     def export(self, request, team_pk=None):
         self.required_capability = CLIENT_VIEW
-        clients = self.filter_queryset(self.get_queryset())
-        return _workbook_response(export_clients(clients), "clients.xlsx")
+        team = self.get_team()
+        # A lean queryset: an export needs the owner's phone and nothing else
+        # the list view joins, and it is iterated in chunks so neither the rows
+        # nor the workbook are held whole.
+        clients = self.filter_queryset(
+            Client.objects.for_team(team).with_related().order_by("name")
+        )
+        response = StreamingHttpResponse(
+            iter_client_export(clients.iterator(chunk_size=1000)),
+            content_type=XLSX_CONTENT_TYPE,
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="clients-{timezone.now():%Y-%m-%d}.xlsx"'
+        )
+        return response
 
     @extend_schema(
         responses={(200, XLSX_CONTENT_TYPE): bytes},
         description=(
             "A blank workbook for import: the header row, the columns in the "
-            "order import expects, and dropdowns for the choice fields."
+            "order import expects, dropdowns for the choice fields, and the "
+            "allowed values spelled out on their own sheet."
         ),
     )
     @action(detail=False, methods=["get"])
@@ -328,11 +350,22 @@ class ClientViewSet(TeamScopedViewSet):
     @extend_schema(
         request=ClientImportSerializer,
         responses={200: ClientImportResultSerializer},
+        parameters=[
+            OpenApiParameter(
+                "dry_run",
+                bool,
+                description=(
+                    "Walk the file and report what would happen, then roll it "
+                    "back. The preview is the same code path as the import."
+                ),
+            ),
+        ],
         description=(
             "Create and update clients from an .xlsx workbook. Rows carrying an "
             "'External ref' that already exists on this team are updated; the "
             "rest are created. A bad row is reported by its line number and the "
-            "rest of the file still lands."
+            "rest of the file still lands. Send `dry_run` for a preview that "
+            "commits nothing."
         ),
     )
     @action(detail=False, methods=["post"], url_path="import")
@@ -342,30 +375,24 @@ class ClientViewSet(TeamScopedViewSet):
 
         upload = request.FILES.get("file")
         if upload is None:
-            return Response(
-                {
-                    "error": {
-                        "code": "file_required",
-                        "message": 'Attach the workbook as a file named "file".',
-                        "details": {},
-                    }
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+            return _error_response("file_required", 'Attach the workbook as a file named "file".')
+        if upload.size > MAX_UPLOAD_BYTES:
+            return _error_response(
+                "file_too_large",
+                f"That file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             )
 
+        dry_run = _truthy(request.query_params.get("dry_run")) or _truthy(
+            request.data.get("dry_run")
+        )
+
         try:
-            result = import_clients(team=team, actor=request.user, content=upload.read())
-        except SpreadsheetError as exc:
-            return Response(
-                {
-                    "error": {
-                        "code": "invalid_spreadsheet",
-                        "message": str(exc),
-                        "details": {},
-                    }
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+            result = import_clients(
+                team=team, actor=request.user, content=upload.read(), dry_run=dry_run
             )
+        except SpreadsheetError as exc:
+            return _error_response("invalid_spreadsheet", str(exc))
         return Response(result)
 
 
@@ -373,6 +400,17 @@ def _workbook_response(content: bytes, filename: str) -> HttpResponse:
     response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response
+
+
+def _error_response(code: str, message: str, http_status: int = status.HTTP_400_BAD_REQUEST):
+    return Response(
+        {"error": {"code": code, "message": message, "details": {}}},
+        status=http_status,
+    )
+
+
+def _truthy(value) -> bool:
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ClientChildViewSet(TeamScopedViewSet):
