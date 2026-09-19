@@ -11,6 +11,7 @@ from .views import (
     OpsInvoiceViewSet,
     OpsPlanViewSet,
     OpsSubscriptionViewSet,
+    OpsUserViewSet,
     OpsWebhookEventViewSet,
     OverviewView,
     ProvisionAccountView,
@@ -32,6 +33,9 @@ plan_detail = OpsPlanViewSet.as_view({"get": "retrieve", "patch": "partial_updat
 
 webhook_list = OpsWebhookEventViewSet.as_view({"get": "list"})
 
+user_list = OpsUserViewSet.as_view({"get": "list"})
+user_detail = OpsUserViewSet.as_view({"get": "retrieve"})
+
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
     # The only way onto the product: see ProvisionAccountView.
@@ -46,4 +50,6 @@ urlpatterns = [
     path("plans/", plan_list, name="plan-list"),
     path("plans/<slug:code>/", plan_detail, name="plan-detail"),
     path("webhooks/", webhook_list, name="webhook-list"),
+    path("users/", user_list, name="user-list"),
+    path("users/<uuid:pk>/", user_detail, name="user-detail"),
 ]

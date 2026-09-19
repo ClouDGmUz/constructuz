@@ -280,3 +280,30 @@ class ProvisionedAccountSerializer(serializers.Serializer):
     team = TeamStubSerializer(read_only=True)
     #: False when the account already existed and was only given a team.
     user_created = serializers.BooleanField(read_only=True)
+
+
+class OpsUserSerializer(UserSerializer):
+    """An account as the console lists it, with the teams it belongs to.
+
+    Extends the customer-facing serializer rather than redefining it: an
+    operator sees the profile fields plus the memberships, and the memberships
+    are what answer "whose account is this". Staff and active flags are already
+    on the customer serializer, so nothing here needs to be trusted — they are
+    read-only upstream too.
+    """
+
+    teams = serializers.SerializerMethodField()
+
+    class Meta(UserSerializer.Meta):
+        fields = [*UserSerializer.Meta.fields, "teams"]
+
+    def get_teams(self, obj) -> list[dict]:
+        # Prefetched by the list view; this is a query per row without it.
+        return [
+            {
+                "id": str(membership.team_id),
+                "name": membership.team.name,
+                "role": membership.role,
+            }
+            for membership in obj.memberships.all()
+        ]

@@ -73,6 +73,7 @@ OPS_READS = [
     "ops:invoice-list",
     "ops:plan-list",
     "ops:webhook-list",
+    "ops:user-list",
 ]
 
 
@@ -432,6 +433,54 @@ def test_failed_callbacks_are_visible_with_their_error(ops_client):
     body = ops_client.get(reverse("ops:webhook-list"), {"status": "failed"}).data
     assert body["count"] == 1
     assert body["results"][0]["error"] == "Signature mismatch."
+
+
+# --- users -----------------------------------------------------------------
+
+
+def test_the_user_list_shows_every_account_and_its_teams(ops_client, user, staff, monthly_plan):
+    team = _paid_team(user, monthly_plan, name="Brigade 7")
+    add_member_by_phone(team=team, phone="+998911110009", role="member", actor=user)
+
+    body = ops_client.get(reverse("ops:user-list")).data
+    by_phone = {row["phone"]: row for row in body["results"]}
+
+    assert user.phone in by_phone
+    assert staff.phone in by_phone
+    # A member with no account yet is held as an invite, not listed as a user.
+    assert "+998911110009" not in by_phone
+
+    membership = by_phone[user.phone]["teams"]
+    assert membership == [{"id": str(team.pk), "name": "Brigade 7", "role": "leader"}]
+
+
+def test_users_can_be_searched_by_phone(ops_client, user, staff, monthly_plan):
+    _paid_team(user, monthly_plan)
+
+    body = ops_client.get(reverse("ops:user-list"), {"search": staff.phone}).data
+    assert body["count"] == 1
+    assert body["results"][0]["phone"] == staff.phone
+
+
+def test_users_can_be_filtered_to_staff(ops_client, user, staff, monthly_plan):
+    _paid_team(user, monthly_plan)
+
+    body = ops_client.get(reverse("ops:user-list"), {"is_staff": "true"}).data
+    assert [row["phone"] for row in body["results"]] == [staff.phone]
+
+
+def test_listing_users_does_not_scale_its_queries_with_rows(
+    ops_client, monthly_plan, django_assert_max_num_queries
+):
+    """The teams column is per-row; it is prefetched, so ten accounts cost the
+    same as one."""
+    for n in range(10):
+        owner = User.objects.create_user(phone=f"+99890200{n:04d}")
+        _paid_team(owner, monthly_plan, name=f"Team {n}")
+
+    with django_assert_max_num_queries(10):
+        body = ops_client.get(reverse("ops:user-list"), {"is_staff": "false"}).data
+        assert body["count"] == 10
 
 
 # --- the metric functions themselves ---------------------------------------

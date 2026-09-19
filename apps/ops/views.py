@@ -43,6 +43,7 @@ from .serializers import (
     OpsInvoiceSerializer,
     OpsPlanSerializer,
     OpsSubscriptionSerializer,
+    OpsUserSerializer,
     OpsWebhookEventSerializer,
     OverviewSerializer,
     ProvisionAccountSerializer,
@@ -296,6 +297,29 @@ class OpsWebhookEventViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return WebhookEvent.objects.none()
         return WebhookEvent.objects.select_related("payment", "payment__invoice")
+
+
+@extend_schema(tags=["ops"])
+class OpsUserViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
+    """Every account on the deployment, customer and staff alike.
+
+    Read-only, and deliberately so. This answers the first question of most
+    support calls — whose account is this, and which team does it belong to —
+    without becoming a way to grant staff or reset a password. Those stay in the
+    Django admin, which does not depend on this console being right.
+    """
+
+    serializer_class = OpsUserSerializer
+    filterset_fields = ["is_staff", "is_active"]
+    search_fields = ["phone", "first_name", "last_name", "telegram_username", "email"]
+    ordering_fields = ["date_joined", "phone"]
+    ordering = ["-date_joined"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
+        # The teams column is a query per row without this.
+        return User.objects.prefetch_related("memberships__team")
 
 
 @extend_schema(tags=["ops"])
