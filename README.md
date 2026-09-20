@@ -666,6 +666,44 @@ gateway's callback (Eskiz takes `callback_url` per send; the console provider
 ignores it) at the callback route, and set `SMS_CALLBACK_SECRET` to require
 `?secret=` on it.
 
+## Telegram bots
+
+The bot that signs people in is one thing; `apps/telegram` also lets a **team
+connect its own bot** and message through it. It is the SMS outbox shape applied
+to Telegram: a config, an outbox, a worker and a log.
+
+```
+manage.py tg_send   (cron, every minute)
+  TelegramMessage (queued)  →  the team's bot  →  sendMessage
+```
+
+- **`TelegramBotConfig`** — one per team: a token (Fernet-encrypted, never
+  returned), the `@username` read from `getMe`, and health. Installing a token
+  calls `getMe`, so a wrong token is recorded as `needs attention` rather than
+  saved blind. The capability is `sms.manage`, the same leader-only one the SMS
+  side uses.
+- **`TelegramMessage`** — the outbox. A recipient is either a team member
+  (resolved to their linked `telegram_id`) or a raw chat id, which is how a
+  client will be addressed once a flow exists to capture it. Bodies and labels
+  are snapshots.
+- **`manage.py tg_send`** — claims due rows under `skip_locked`, sends with the
+  team's token, and backs off then stops on failure. `--dry-run`, `--watch`.
+
+```bash
+python manage.py tg_send                 # drain the outbox (cron)
+python manage.py tg_send --dry-run
+```
+
+The API is team-scoped and leader-only — `GET/PATCH .../telegram/settings/`,
+`POST .../telegram/install/`, `POST .../telegram/test/`,
+`DELETE .../telegram/`, `POST .../telegram/send/`, and the log at
+`.../telegram/messages/` (plus `/summary/` and `/messages/export/`). The app's
+page is **Settings → Telegram**.
+
+Note: a bot can only message someone who has started it. Team members already
+have (they signed in through Telegram); clients do not yet, so the client half
+is modelled but not reachable until a capture flow is added.
+
 ## Layout
 
 ```
@@ -676,7 +714,7 @@ config/
 apps/
   core/             # base models, pagination, error envelope, phone, QR, health
   users/            # User, PhoneLoginSession, services.py, auth endpoints
-  telegram/         # bot client, update handlers, webhook, tg_* commands
+  telegram/         # sign-in webhook + per-team bots: config, outbox, tg_send
   sms/              # outbound SMS: templates, outbox, providers, delivery log
   teams/            # Team, Membership, Invite, capability table
   billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
@@ -742,6 +780,9 @@ python manage.py tg_poll
 | GET | `/api/v1/teams/<id>/sms/messages/` | leader | The SMS log, filtered and paged |
 | GET | `/api/v1/teams/<id>/sms/messages/export/` | leader | The filtered log as CSV |
 | GET | `/api/v1/teams/<id>/sms/summary/` | leader | Counts, delivery rate and cost |
+| GET/POST/DELETE | `/api/v1/teams/<id>/telegram/` · /settings/ · /install/ · /test/ | leader | The team's bot |
+| POST | `/api/v1/teams/<id>/telegram/send/` | leader | Queue a Telegram message |
+| GET | `/api/v1/teams/<id>/telegram/messages/` · `/summary/` · `/messages/export/` | leader | The Telegram log |
 | GET/PATCH | `/api/v1/teams/<id>/reminders/settings/` | leader | Reminder policy · set it |
 | GET | `/api/v1/teams/<id>/reminders/clients/<id>/` | leader | Every reminder for one client |
 | POST | `/api/v1/teams/<id>/reminders/installments/<id>/send/` | leader | Text one instalment now |
@@ -860,6 +901,7 @@ python manage.py crm_post_due               # post instalments that have come du
 python manage.py crm_payment_reminders      # queue today's payment reminders (cron)
 python manage.py sms_send                   # drain the SMS outbox (cron)
 python manage.py sms_sync_status            # refresh delivery status and cost (cron)
+python manage.py tg_send                    # drain the Telegram outbox (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.

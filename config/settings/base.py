@@ -225,6 +225,8 @@ SPECTACULAR_SETTINGS = {
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",
+        # Telegram's bot and message statuses are value-identical to the SMS
+        # ones, so they reuse those names rather than duplicating them here.
     },
 }
 
@@ -266,6 +268,12 @@ TELEGRAM_WEBHOOK_BASE_URL = env("TELEGRAM_WEBHOOK_BASE_URL")
 # Telegram echoes the registered secret in X-Telegram-Bot-Api-Secret-Token.
 # Keep this on in production; turn it off only to replay captured updates.
 TELEGRAM_REQUIRE_SECRET_HEADER = env.bool("TELEGRAM_REQUIRE_SECRET_HEADER", True)
+
+# Outbound Telegram messages through a team's own bot. The worker
+# (`manage.py tg_send`) drains the outbox; retries back off and then stop.
+TELEGRAM_MAX_ATTEMPTS = env.int("TELEGRAM_MAX_ATTEMPTS", 5)
+TELEGRAM_RETRY_BASE_SECONDS = env.int("TELEGRAM_RETRY_BASE_SECONDS", 60)
+TELEGRAM_RETRY_MAX_SECONDS = env.int("TELEGRAM_RETRY_MAX_SECONDS", 3600)
 
 # Deep-link sessions stay open long enough to install/open Telegram.
 PHONE_LOGIN_LINK_TTL = env.int("PHONE_LOGIN_LINK_TTL", 600)  # seconds
