@@ -9,7 +9,7 @@ from django.test import override_settings
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook
 
-from apps.crm.excel import COLUMNS, FIELDS, HEADERS, XLSX_CONTENT_TYPE
+from apps.crm.excel import COLUMNS, FIELDS, HEADERS, HEADERS_UZ, XLSX_CONTENT_TYPE
 from apps.crm.models import Client
 from apps.crm.services import create_client
 from apps.teams.roles import Role
@@ -205,6 +205,39 @@ def test_the_template_says_which_columns_are_required(api_client, team, leader):
 
     guide = "\n".join(str(cell[0].value or "") for cell in book["Guide"].iter_rows())
     assert "Required: Name." in guide
+
+
+def test_the_template_can_be_written_in_uzbek(api_client, team, leader):
+    response = auth(api_client, leader).get(f"{template_url(team)}?lang=uz")
+
+    assert response.status_code == 200
+    assert rows_of(response)[0][FIELDS.index("name")] == "Mijoz nomi"
+
+    book = workbook_of(response)
+    kind_column = [book["Lists"].cell(row=row, column=1).value for row in range(2, 4)]
+    assert set(kind_column) == {"Kompaniya", "Jismoniy shaxs"}
+
+    guide = "\n".join(str(cell[0].value or "") for cell in book["Guide"].iter_rows())
+    assert "Majburiy" in guide
+
+
+def test_an_uzbek_template_sheet_imports(api_client, team, leader):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([HEADERS_UZ[field] for field in FIELDS])
+    row = {"name": "Nurafshon Qurilish", "kind": "Kompaniya", "phone": "90 111 22 33"}
+    sheet.append([row.get(field, "") for field in FIELDS])
+    buffer = BytesIO()
+    workbook.save(buffer)
+
+    response = auth(api_client, leader).post(
+        import_url(team), {"file": upload(buffer.getvalue())}, format="multipart"
+    )
+
+    assert response.status_code == 200
+    assert response.data["created"] == 1
+    client = Client.objects.get(team=team, name="Nurafshon Qurilish")
+    assert client.kind == "company"  # the Uzbek label resolved to the value
 
 
 # --- import -----------------------------------------------------------------
