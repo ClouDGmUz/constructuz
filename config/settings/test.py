@@ -25,6 +25,14 @@ TELEGRAM_WEBHOOK_SECRET = "test-webhook-secret"  # noqa: S105
 TELEGRAM_REQUIRE_SECRET_HEADER = True
 DEFAULT_PHONE_REGION = "UZ"
 
+# SMS stays on the console provider so tests never touch the network. The Eskiz
+# credentials are set only so a provider test can construct it without patching
+# settings; its transport is patched in the test itself.
+SMS_DEFAULT_PROVIDER = "console"
+SMS_ESKIZ_EMAIL = "test@example.com"
+SMS_ESKIZ_PASSWORD = "test-password"  # noqa: S105 - not a real credential
+SMS_ESKIZ_FROM = "TEST"
+
 # The paywall is off by default here so that tests of everything else do not
 # have to seed a price list. The billing tests turn it back on explicitly with
 # `override_settings(BILLING_ENFORCED=True)`, which is also the only honest way

@@ -8,7 +8,7 @@ otherwise silently disable the only sign-in path.
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F401,F403
-from .base import env
+from .base import SMS_DEFAULT_PROVIDER, env
 
 DEBUG = False
 
@@ -42,6 +42,14 @@ TELEGRAM_BOT_TOKEN = require("TELEGRAM_BOT_TOKEN")
 TELEGRAM_BOT_USERNAME = require("TELEGRAM_BOT_USERNAME").lstrip("@")
 TELEGRAM_WEBHOOK_SECRET = require("TELEGRAM_WEBHOOK_SECRET")
 TELEGRAM_REQUIRE_SECRET_HEADER = True
+
+# SMS is optional — the console provider is a valid choice — but choosing Eskiz
+# in production without credentials would queue messages forever, so refuse to
+# boot rather than discover that at the first send.
+if SMS_DEFAULT_PROVIDER == "eskiz":
+    SMS_ESKIZ_EMAIL = require("SMS_ESKIZ_EMAIL")
+    SMS_ESKIZ_PASSWORD = require("SMS_ESKIZ_PASSWORD")
+    SMS_ESKIZ_FROM = require("SMS_ESKIZ_FROM")
 
 SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", True)
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
