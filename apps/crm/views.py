@@ -5,7 +5,8 @@ every queryset starts from the caller's own memberships, so a team the caller
 does not belong to is a 404 rather than a 403: its existence is not disclosed.
 Capability checks then decide what they may do inside it.
 
-Three viewsets, one scoping rule, held in :class:`TeamScopedViewSet`.
+Three viewsets, one scoping rule, held in
+:class:`apps.teams.viewsets.TeamScopedViewSet`.
 """
 
 from __future__ import annotations
@@ -16,14 +17,10 @@ from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
-from rest_framework import status, viewsets
+from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.billing.permissions import HasActiveSubscription
-from apps.teams.models import Team
-from apps.teams.permissions import HasTeamCapability, IsTeamMember
 from apps.teams.roles import (
     CLIENT_ARCHIVE,
     CLIENT_ASSIGN,
@@ -31,6 +28,10 @@ from apps.teams.roles import (
     CLIENT_EDIT,
     CLIENT_VIEW,
 )
+
+# The team-scoping rule lives with teams now; see apps/teams/viewsets.py. Kept
+# importable from here because this is where every CRM view already looks.
+from apps.teams.viewsets import TeamScopedViewSet
 
 from .excel import (
     XLSX_CONTENT_TYPE,
@@ -76,56 +77,6 @@ def _error(exc: CrmError, http_status: int = status.HTTP_400_BAD_REQUEST) -> Res
         {"error": {"code": exc.code, "message": str(exc), "details": {}}},
         status=http_status,
     )
-
-
-class TeamScopedViewSet(viewsets.ModelViewSet):
-    """A viewset whose every row belongs to one team the caller is on.
-
-    The team is resolved from the URL against the caller's memberships and then
-    put through the same object permissions as any other object, which is what
-    makes the capability check and the paywall apply to list and create — the
-    two actions DRF has no object for.
-    """
-
-    permission_classes = [
-        IsAuthenticated,
-        IsTeamMember,
-        HasTeamCapability,
-        HasActiveSubscription,
-    ]
-
-    #: Capability each verb needs. Custom actions set ``required_capability``.
-    capability_map: dict[str, str] = {}
-
-    def get_team(self) -> Team:
-        team = getattr(self, "_team", None)
-        if team is None:
-            team = get_object_or_404(
-                Team.objects.filter(memberships__user=self.request.user).distinct(),
-                pk=self.kwargs["team_pk"],
-            )
-            self._team = team
-
-        if not getattr(self, "required_capability", None):
-            self.required_capability = self.capability_map.get(self.request.method)
-        self.check_object_permissions(self.request, team)
-        return team
-
-    #: Actions whose queryset the filter backends narrow.
-    filter_actions = frozenset({"list"})
-
-    def filter_queryset(self, queryset):
-        """Apply the filter backends to listings only.
-
-        DRF runs ``filter_queryset`` inside ``get_object`` as well, which would
-        mean the list's own defaults decide what a detail URL can find — an
-        archived client would 404 on the endpoint that exists to bring it back.
-        Filters shape a list; they have no business narrowing a lookup by id.
-        An action that exports a list opts back in through ``filter_actions``.
-        """
-        if self.action not in self.filter_actions:
-            return queryset
-        return super().filter_queryset(queryset)
 
 
 @extend_schema(tags=["crm"])

@@ -54,6 +54,14 @@ CLIENT_ARCHIVE = "client.archive"
 LEDGER_VIEW = "ledger.view"
 LEDGER_MANAGE = "ledger.manage"
 
+# The team's own cash: what is in the drawer, the bank and the card, and where
+# it went. Leader only, and for a sharper reason than the client ledger — this
+# is the company's money rather than a customer's debt, and a foreman who can
+# post an expense can empty a box on paper. A team that wants a bookkeeper who
+# records but does not decide grants `cashbox.view` here and nothing else.
+CASHBOX_VIEW = "cashbox.view"
+CASHBOX_MANAGE = "cashbox.manage"
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -82,6 +90,8 @@ ALL_CAPABILITIES = frozenset(
         CLIENT_ARCHIVE,
         LEDGER_VIEW,
         LEDGER_MANAGE,
+        CASHBOX_VIEW,
+        CASHBOX_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
