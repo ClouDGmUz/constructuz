@@ -401,6 +401,7 @@ class LedgerEntrySerializer(serializers.ModelSerializer):
     amount_display = serializers.CharField(source="display_amount", read_only=True)
     created_by = UserSerializer(read_only=True)
     is_reversed = serializers.BooleanField(read_only=True)
+    is_banked = serializers.SerializerMethodField()
 
     class Meta:
         model = LedgerEntry
@@ -420,10 +421,22 @@ class LedgerEntrySerializer(serializers.ModelSerializer):
             "reverses",
             "reversal_reason",
             "is_reversed",
+            "is_banked",
             "created_by",
             "created_at",
         ]
         read_only_fields = fields
+
+    @extend_schema_field(serializers.BooleanField)
+    def get_is_banked(self, obj) -> bool:
+        """Whether this payment has already been put in a cashbox.
+
+        A payment reaches a box at most once — ``source_ledger_entry`` is a
+        OneToOne — so an interface that offers "put it in the drawer" on a row
+        that is already there is offering a button that answers 409. This is
+        what lets it not be shown.
+        """
+        return hasattr(obj, "cashbox_entry")
 
 
 class LedgerEntryWriteSerializer(serializers.Serializer):

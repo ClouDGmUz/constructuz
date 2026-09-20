@@ -693,3 +693,20 @@ def test_a_box_belongs_to_exactly_one_team(team, other_team, leader, outsider):
     record_income(cashbox=ours, amount=UZS_5M)
     assert Cashbox.objects.for_team(team).count() == 1
     assert balance(theirs) == Money(0, "UZS")
+
+
+def test_the_ledger_says_whether_a_payment_is_already_banked(
+    api_client, team, leader, box, client_obj
+):
+    loose = record_payment(client=client_obj, amount=UZS_800K, currency="UZS", actor=leader)
+    banked = record_payment(
+        client=client_obj, amount=UZS_5M, currency="UZS", actor=leader, cashbox=box
+    )
+
+    url = reverse("crm:ledger-list", kwargs={"team_pk": team.pk, "client_pk": client_obj.pk})
+    rows = {row["id"]: row for row in auth(api_client, leader).get(url).data["results"]}
+
+    # Without this an interface offers "put it in the drawer" on a row that is
+    # already there — a button that can only answer 409.
+    assert rows[str(banked.pk)]["is_banked"] is True
+    assert rows[str(loose.pk)]["is_banked"] is False
