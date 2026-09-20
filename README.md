@@ -1002,8 +1002,9 @@ python manage.py startapp orders apps/orders
 
 ```bash
 make test      # pytest with coverage
-make lint      # ruff
+make lint      # ruff + black --check
 make fmt       # ruff --fix + black
+make ci        # everything CI runs, in the same order
 make schema    # dump schema.yml
 
 python manage.py crm_post_due               # post instalments that have come due (cron)
@@ -1014,6 +1015,16 @@ python manage.py tg_send                    # drain the Telegram outbox (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.
+
+Every pull request runs the same five checks on GitHub Actions
+(`.github/workflows/ci.yml`): ruff, `black --check`, `makemigrations --check`,
+the OpenAPI schema, and the suite — the last on **both** SQLite and Postgres.
+Both, because a laptop runs one and production runs the other, and the
+guarantees that matter here are only as good as the engine enforcing them: the
+partial unique indexes, the check constraints holding both sign conventions,
+and the `skip_locked` the outbox workers share a queue with. SQLite will agree
+with all of it and prove none of it. Set `TEST_DATABASE_URL` to run the
+Postgres pass locally.
 
 Tests never touch the network — the `bot` fixture patches the Telegram client
 at all three import sites and asserts on what the bot was asked to send.

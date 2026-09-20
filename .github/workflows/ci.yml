@@ -1,0 +1,101 @@
+name: CI
+
+# Runs on every pull request and on main. Nothing here is new work: the suite,
+# the linters and the schema check all existed already and were simply never
+# called by anything but a person remembering to.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    name: ruff + black
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      # Formatting is enforced rather than suggested, so a diff only ever
+      # carries the change it is about.
+      - run: black --check .
+
+  migrations:
+    name: no missing migrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      # A model changed without a migration is the cheapest bug to catch here
+      # and one of the more annoying ones to find in a deploy.
+      - run: python manage.py makemigrations --check --dry-run
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+
+  schema:
+    name: OpenAPI schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      # The generated client is built from this. A serializer that cannot be
+      # described is a serializer somebody downstream cannot consume. Warnings
+      # are left non-fatal on purpose — there is one long-standing enum-naming
+      # collision — but an error means the schema does not build at all.
+      - run: python manage.py spectacular --file /dev/null
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+
+  tests:
+    name: pytest (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # SQLite is what a laptop runs; Postgres is what production runs, and
+        # it is the one that actually enforces the partial indexes, the check
+        # constraints and skip_locked. Both, so neither can rot.
+        engine: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: constructuz
+          POSTGRES_PASSWORD: constructuz
+          POSTGRES_DB: constructuz_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: pytest
+        run: pytest -q
+        env:
+          TEST_DATABASE_URL: ${{ matrix.engine == 'postgres' && 'postgres://constructuz:constructuz@127.0.0.1:5432/constructuz_test' || '' }}
