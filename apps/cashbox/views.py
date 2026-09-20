@@ -31,17 +31,18 @@ from apps.teams.roles import CASHBOX_MANAGE, CASHBOX_VIEW
 from apps.teams.viewsets import TeamScopedViewSet
 
 from . import services as cashbox_service
-from .models import Cashbox, CashboxEntry
+from .models import Cashbox, CashboxEntry, CashboxReason
 from .serializers import (
     BankPaymentSerializer,
     CashboxEntrySerializer,
     CashboxEntryWriteSerializer,
     CashboxPatchSerializer,
+    CashboxReasonSerializer,
     CashboxSerializer,
     CashboxStatementSerializer,
     CashboxSummarySerializer,
     CashboxWriteSerializer,
-    CategoryTotalSerializer,
+    ReasonTotalSerializer,
     ReverseCashboxEntrySerializer,
 )
 from .services import CashboxError
@@ -123,6 +124,20 @@ class CashboxViewSet(TeamScopedViewSet):
     )
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
+
+    @extend_schema(
+        responses={200: CashboxReasonSerializer(many=True)},
+        description=(
+            "The shared reasons catalogue, for a movement form. System reasons "
+            "such as the opening balance are never offered: the code picks those "
+            "itself."
+        ),
+    )
+    @action(detail=False, methods=["get"])
+    def reasons(self, request, team_pk=None):
+        self.required_capability = CASHBOX_VIEW
+        catalogue = CashboxReason.objects.pickable().order_by("sort_order", "name")
+        return Response(CashboxReasonSerializer(catalogue, many=True).data)
 
     @extend_schema(request=CashboxWriteSerializer, responses={201: CashboxSerializer})
     def create(self, request, *args, **kwargs):
@@ -251,7 +266,7 @@ class CashboxEntryViewSet(TeamScopedViewSet):
     """
 
     serializer_class = CashboxEntrySerializer
-    filterset_fields = ["kind", "category"]
+    filterset_fields = {"kind": ["exact"], "reason__code": ["exact"]}
     search_fields = ["description", "counterparty", "reference"]
     ordering_fields = ["occurred_on", "created_at", "amount"]
     ordering = ["-occurred_on", "-created_at"]
@@ -271,7 +286,8 @@ class CashboxEntryViewSet(TeamScopedViewSet):
             CashboxEntry.objects.for_cashbox(self.get_cashbox())
             # `reversal` is a reverse OneToOne `is_reversed` reads on every
             # row; without the join the page costs one query per movement.
-            .select_related("created_by", "cashbox", "reversal").order_by(
+            # `reason` is read for its code and name on every row too.
+            .select_related("created_by", "cashbox", "reason", "reversal").order_by(
                 "-occurred_on", "-created_at"
             )
         )
@@ -290,10 +306,14 @@ class CashboxEntryViewSet(TeamScopedViewSet):
         serializer = CashboxEntryWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        data = dict(serializer.validated_data)
+        # The serializer hands over a reason row; the service speaks in codes.
+        reason = data.pop("reason", None)
+        if reason is not None:
+            data["reason"] = reason.code
+
         try:
-            entry = cashbox_service.record_entry(
-                cashbox=cashbox, actor=request.user, **serializer.validated_data
-            )
+            entry = cashbox_service.record_entry(cashbox=cashbox, actor=request.user, **data)
         except CashboxError as exc:
             return _error(exc, _status_for(exc))
         return Response(CashboxEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
@@ -416,8 +436,8 @@ class CashSummaryView(TeamCashView):
 
 
 @extend_schema(tags=["cashbox"])
-class CashCategoryReportView(TeamCashView):
-    """What the money went on, grouped, in one currency."""
+class CashReasonReportView(TeamCashView):
+    """What the money went on, grouped by reason, in one currency."""
 
     @extend_schema(
         parameters=[
@@ -426,10 +446,10 @@ class CashCategoryReportView(TeamCashView):
             OpenApiParameter("until", str, description="ISO date; entries up to this day."),
             OpenApiParameter("cashbox", str, description="Narrow to one box."),
         ],
-        responses={200: CategoryTotalSerializer(many=True)},
+        responses={200: ReasonTotalSerializer(many=True)},
         description=(
-            "In and out are separate figures for the same category rather than "
-            "netted: a category that took 10 000 000 in and paid 10 000 000 "
+            "In and out are separate figures for the same reason rather than "
+            "netted: a reason that took 10 000 000 in and paid 10 000 000 "
             "out is not the same as one nothing happened in."
         ),
     )
@@ -448,17 +468,18 @@ class CashCategoryReportView(TeamCashView):
             cashbox = get_object_or_404(Cashbox.objects.for_team(team), pk=cashbox_id)
 
         try:
-            rows = cashbox_service.category_totals(
+            rows = cashbox_service.reason_totals(
                 team, currency=currency, since=since, until=until, cashbox=cashbox
             )
         except CashboxError as exc:
             return _error(exc)
 
         return Response(
-            CategoryTotalSerializer(
+            ReasonTotalSerializer(
                 [
                     {
-                        "category": row["category"],
+                        "reason": row["reason"],
+                        "reason_name": row["reason_name"],
                         "currency": row["currency"],
                         "incoming": row["incoming"].amount,
                         "outgoing": row["outgoing"].amount,
