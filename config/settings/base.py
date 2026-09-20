@@ -224,6 +224,7 @@ SPECTACULAR_SETTINGS = {
         "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
+        "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",
     },
 }
 
@@ -278,6 +279,24 @@ PHONE_LOGIN_RATE_MAX = env.int("PHONE_LOGIN_RATE_MAX", 5)  # sessions per phone 
 # ISO-3166 alpha-2 code new clients are created in. Blank leaves the field
 # empty and the client picks.
 DEFAULT_COUNTRY = env("DEFAULT_COUNTRY", default="UZ")
+
+# Payment reminders. Offsets are days relative to an instalment's due date —
+# negative before it, 0 on the day, positive after. The worker
+# (`manage.py crm_payment_reminders`) turns the offsets that fall today into SMS
+# via each team's own provider, so a team with no provider is left alone.
+# Emptying a list turns that side of the ladder off.
+CRM_REMINDER_BEFORE_OFFSETS = env.list("CRM_REMINDER_BEFORE_OFFSETS", default=[7, 5, 3])
+CRM_REMINDER_ON_DUE = env.bool("CRM_REMINDER_ON_DUE", default=True)
+#: Fixed ladder: three nudges once the date is missed, then silence.
+CRM_REMINDER_OVERDUE_OFFSETS = env.list("CRM_REMINDER_OVERDUE_OFFSETS", default=[1, 3, 7])
+
+# The template each side of the ladder renders. Seeded by
+# `manage.py crm_seed_reminder_templates` and editable in the admin afterwards.
+CRM_REMINDER_TEMPLATES = {
+    "before": env("CRM_REMINDER_TEMPLATE_BEFORE", default="payment_reminder"),
+    "due": env("CRM_REMINDER_TEMPLATE_DUE", default="payment_due_today"),
+    "overdue": env("CRM_REMINDER_TEMPLATE_OVERDUE", default="payment_overdue"),
+}
 
 # --- Billing ---------------------------------------------------------------
 

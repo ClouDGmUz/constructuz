@@ -445,6 +445,55 @@ Instalment states are derived, never stored: `planned`, `due`, `overdue`,
 and is safe to run as often as you like — a night it does not run leaves the
 books correct, just short of the charges that were meant to be raised.
 
+## Payment reminders
+
+`apps/crm/reminders.py` texts a client before and after an instalment falls
+due. It is a two-stage design: the trigger job only decides *who* to remind and
+writes into the SMS outbox; `sms_send` does the sending. So the trigger pass is
+pure database work and never waits on a gateway.
+
+```
+manage.py crm_payment_reminders   (daily)   decide, record, enqueue
+        │
+        ▼
+   PaymentReminder  +  SmsMessage (queued)
+        │
+        ▼
+manage.py sms_send   (every minute)   →  the team's own provider
+```
+
+The ladder is days relative to a due date, so one integer models every trigger:
+
+- **before** `CRM_REMINDER_BEFORE_OFFSETS` (default `7, 5, 3`)
+- **on the day** `CRM_REMINDER_ON_DUE` (default on)
+- **overdue** `CRM_REMINDER_OVERDUE_OFFSETS` (default `1, 3, 7`, then silence)
+
+```bash
+python manage.py crm_seed_reminder_templates    # once: the three bodies
+python manage.py crm_payment_reminders          # cron, daily
+python manage.py crm_payment_reminders --dry-run
+python manage.py crm_payment_reminders --date 2026-03-10
+```
+
+### What is enforced
+
+- **Once per instalment per offset.** `PaymentReminder` is unique on
+  `(installment, offset_days)`, and the queued message carries a matching
+  idempotency key, so a re-run or two workers still send one message.
+- **Only what is unpaid.** Allocations are read the same way the ledger reads
+  them, so a partial payment is reminded about the remainder and a settled
+  instalment is silent.
+- **Only what can be sent.** An instalment is reminded only if its schedule and
+  itself are live, the client is not archived and has a phone, and the team has
+  an installed provider. Anything else is left alone.
+- **A missing template skips, it does not crash.** The reminder row records the
+  reason as `skipped` and is retried on a later run in the same window — add
+  the template (or connect a provider) before the day is out and it still goes.
+- **Templates are the three situations**, not one per offset:
+  `payment_reminder`, `payment_due_today`, `payment_overdue`, seeded in Uzbek
+  and editable in the SMS admin. Context: `{{ client_name }}`, `{{ amount }}`,
+  `{{ due_date }}`, `{{ days_left }}`, `{{ days_overdue }}`.
+
 ## SMS
 
 `apps/sms` sends outbound text messages. It is **not** the login path — sign-in
@@ -762,8 +811,9 @@ make lint      # ruff
 make fmt       # ruff --fix + black
 make schema    # dump schema.yml
 
-python manage.py crm_post_due   # post instalments that have come due (cron)
-python manage.py sms_send       # drain the SMS outbox (cron)
+python manage.py crm_post_due               # post instalments that have come due (cron)
+python manage.py crm_payment_reminders      # queue today's payment reminders (cron)
+python manage.py sms_send                   # drain the SMS outbox (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.
