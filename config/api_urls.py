@@ -14,6 +14,8 @@ urlpatterns = [
     path("teams/", include("apps.teams.urls")),
     # A team's own SMS connections. Sits with the other team-scoped trees.
     path("teams/<uuid:team_pk>/sms/", include("apps.sms.team_urls")),
+    # A team's own Telegram bot: connect it, send through it, read the log.
+    path("teams/<uuid:team_pk>/telegram/", include("apps.telegram.team_urls")),
     # Nested under a team on purpose: a client has no meaning outside the team
     # that owns it, and the team id in the path is what every query scopes to.
     path("teams/<uuid:team_pk>/clients/", include("apps.crm.urls")),
