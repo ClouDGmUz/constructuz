@@ -31,6 +31,7 @@ from .base import (
     SmsError,
     SmsProvider,
     SmsRejected,
+    StatusResult,
 )
 
 
@@ -107,6 +108,7 @@ __all__ = [
     "SmsError",
     "SmsProvider",
     "SmsRejected",
+    "StatusResult",
     "UnknownProvider",
     "available_providers",
     "build_provider",

@@ -372,6 +372,9 @@ SMS_ESKIZ_BASE_URL = env("SMS_ESKIZ_BASE_URL", default="https://notify.eskiz.uz/
 SMS_ESKIZ_EMAIL = env("SMS_ESKIZ_EMAIL", default="")
 SMS_ESKIZ_PASSWORD = env("SMS_ESKIZ_PASSWORD", default="")
 SMS_ESKIZ_FROM = env("SMS_ESKIZ_FROM", default="")
+# Currency the gateway bills in; cost reports are converted from its major units
+# into minor units of this currency.
+SMS_COST_CURRENCY = env("SMS_COST_CURRENCY", default="UZS")
 # Eskiz documents no token lifetime, so this is a conservative cache window and
 # a 401 always forces a fresh login regardless.
 SMS_ESKIZ_TOKEN_TTL = env.int("SMS_ESKIZ_TOKEN_TTL", 60 * 60 * 24 * 29)

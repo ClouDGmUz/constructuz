@@ -21,6 +21,8 @@ from typing import Any
 import httpx
 from django.conf import settings
 
+from apps.billing.money import exponent
+
 from .base import (
     BaseSmsProvider,
     OutgoingSms,
@@ -29,6 +31,7 @@ from .base import (
     SmsAuthError,
     SmsError,
     SmsRejected,
+    StatusResult,
 )
 
 logger = logging.getLogger(__name__)
@@ -256,9 +259,38 @@ class EskizProvider(BaseSmsProvider):
     # --- inspection --------------------------------------------------------
 
     def status(self, provider_message_id: str) -> str:
+        return self.status_detail(provider_message_id).status
+
+    def status_detail(self, provider_message_id: str) -> StatusResult:
         response = self._request("GET", f"/message/sms/status_by_id/{provider_message_id}")
         data = self._unwrap(self._json(response))
-        return str(data.get("status") or "")
+
+        parts = data.get("parts_count")
+        try:
+            parts_count = int(parts) if parts is not None else None
+        except (TypeError, ValueError):
+            parts_count = None
+
+        # Eskiz quotes a price per part in major units; store minor units, like
+        # the rest of the project.
+        currency = settings.SMS_COST_CURRENCY
+        raw_cost = data.get("total_price")
+        if raw_cost is None:
+            raw_cost = data.get("price")
+        cost: int | None = None
+        if raw_cost is not None:
+            try:
+                cost = int(Decimal(str(raw_cost)) * (10 ** exponent(currency)))
+            except (InvalidOperation, ValueError, ArithmeticError):
+                cost = None
+
+        return StatusResult(
+            status=str(data.get("status") or ""),
+            parts=parts_count,
+            cost=cost,
+            currency=currency,
+            raw=data,
+        )
 
     def balance(self) -> Decimal | None:
         response = self._request("GET", "/user/get-limit")

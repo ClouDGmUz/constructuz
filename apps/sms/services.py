@@ -199,7 +199,7 @@ def _claim(*, limit: int, now, provider_code: str = "") -> list[SmsMessage]:
         return rows
 
 
-def _provider_for(message: SmsMessage):
+def provider_for_message(message: SmsMessage):
     """The provider instance a message should go out through.
 
     A message tied to a team's connection is sent with that team's credentials;
@@ -222,7 +222,7 @@ def _deliver(messages: list[SmsMessage]) -> list[SmsMessage]:
     ]
 
     try:
-        provider = _provider_for(messages[0])
+        provider = provider_for_message(messages[0])
         results = provider.send_batch(outgoing, callback_url=settings.SMS_CALLBACK_URL)
     except SmsRejected as exc:
         # The provider understood and refused: retrying changes nothing.

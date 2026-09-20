@@ -590,10 +590,26 @@ enqueue(phone="+998901234567", body="One-off message")
 python manage.py sms_send              # one pass
 python manage.py sms_send --watch      # keep running
 python manage.py sms_send --dry-run    # how many are due
+python manage.py sms_sync_status       # fill delivered/parts/cost (cron, minutes)
 ```
 
 `enqueue` takes an `idempotency_key`: the same key returns the row it created
 the first time rather than sending a second SMS, so a retried request is safe.
+
+### The log
+
+`GET /teams/<id>/sms/summary/` is a small report for a date range — counts,
+delivery rate, cost, and a breakdown by template — and
+`GET /teams/<id>/sms/messages/` is the log itself, filtered by `status`,
+`template`, `provider`, `phone`, `from` and `to`, and paged. The same filters on
+`.../messages/export/` stream it as a CSV. All leader-only, all read from the
+database: opening the page never calls a gateway.
+
+`status_detail` is where delivery and cost come from. A send only returns
+`waiting`; `sms_sync_status` polls the gateway's status endpoint for recent
+messages and fills `provider_status`, `parts_count`, `cost` and `delivered_at`.
+Run it from cron alongside `sms_send` — without it, "delivered" and "cost" are
+only as complete as the callbacks.
 
 ### What is enforced
 
@@ -723,6 +739,9 @@ python manage.py tg_poll
 | POST | `/api/v1/auth/password/set/` | Bearer | Set or change password |
 | POST | `/api/v1/telegram/webhook/<secret>/` | secret | Telegram updates |
 | POST | `/api/v1/sms/callbacks/<provider>/` | secret* | SMS delivery report (*only when `SMS_CALLBACK_SECRET` is set) |
+| GET | `/api/v1/teams/<id>/sms/messages/` | leader | The SMS log, filtered and paged |
+| GET | `/api/v1/teams/<id>/sms/messages/export/` | leader | The filtered log as CSV |
+| GET | `/api/v1/teams/<id>/sms/summary/` | leader | Counts, delivery rate and cost |
 | GET/PATCH | `/api/v1/teams/<id>/reminders/settings/` | leader | Reminder policy · set it |
 | GET | `/api/v1/teams/<id>/reminders/clients/<id>/` | leader | Every reminder for one client |
 | POST | `/api/v1/teams/<id>/reminders/installments/<id>/send/` | leader | Text one instalment now |
@@ -840,6 +859,7 @@ make schema    # dump schema.yml
 python manage.py crm_post_due               # post instalments that have come due (cron)
 python manage.py crm_payment_reminders      # queue today's payment reminders (cron)
 python manage.py sms_send                   # drain the SMS outbox (cron)
+python manage.py sms_sync_status            # refresh delivery status and cost (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.

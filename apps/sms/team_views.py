@@ -10,13 +10,16 @@ its sender and its health, and nothing that could be replayed.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 
+from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,10 +27,15 @@ from rest_framework.views import APIView
 from apps.teams.models import Team
 from apps.teams.roles import SMS_MANAGE
 
+from . import reports
 from .models import SmsProviderConfig
 from .providers import build_provider, catalog
 from .providers.base import SmsAuthError, SmsError
-from .serializers import ProviderInstallSerializer, ProviderUpdateSerializer
+from .serializers import (
+    ProviderInstallSerializer,
+    ProviderUpdateSerializer,
+    SmsMessageSerializer,
+)
 
 
 def _error(code: str, message: str, http_status: int) -> Response:
@@ -236,3 +244,79 @@ class SmsProviderTestView(APIView):
                 "balance": str(balance) if balance is not None else None,
             }
         )
+
+
+# --- the log ---------------------------------------------------------------
+
+
+def _message_filters(request) -> dict:
+    """The filters the log and its export share, straight off the query string."""
+    params = request.query_params
+    return {
+        "status": params.get("status", ""),
+        "template": params.get("template", ""),
+        "provider": params.get("provider", ""),
+        "phone": params.get("phone", ""),
+        "date_from": reports.parse_date(params.get("from")),
+        "date_to": reports.parse_date(params.get("to")),
+    }
+
+
+@extend_schema(
+    tags=["sms"],
+    request=None,
+    responses={200: SmsMessageSerializer(many=True)},
+)
+class SmsMessageListView(APIView):
+    """One team's messages, newest first, filtered and paged."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, team_pk: str):
+        team = _team_for(request, team_pk)
+        messages = reports.message_queryset(team, **_message_filters(request))
+
+        paginator = PageNumberPagination()
+        paginator.page_size = 50
+        page = paginator.paginate_queryset(messages, request, view=self)
+        return paginator.get_paginated_response(SmsMessageSerializer(page, many=True).data)
+
+
+@extend_schema(
+    tags=["sms"],
+    request=None,
+    responses={200: OpenApiResponse(description="Counts, delivery rate and cost.")},
+)
+class SmsSummaryView(APIView):
+    """What the log adds up to over a date range, defaulting to the last 30 days."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, team_pk: str):
+        team = _team_for(request, team_pk)
+        today = timezone.localdate()
+        until = reports.parse_date(request.query_params.get("to"), today)
+        since = reports.parse_date(request.query_params.get("from"), until - timedelta(days=30))
+        return Response(reports.message_summary(team, since=since, until=until))
+
+
+@extend_schema(
+    tags=["sms"],
+    request=None,
+    responses={(200, "text/csv"): bytes},
+)
+class SmsMessageExportView(APIView):
+    """The filtered log as a streamed CSV; the same filters as the list."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, team_pk: str):
+        team = _team_for(request, team_pk)
+        messages = reports.message_queryset(team, **_message_filters(request))
+        response = StreamingHttpResponse(
+            reports.iter_messages_csv(messages), content_type="text/csv"
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="sms-{timezone.now():%Y-%m-%d}.csv"'
+        )
+        return response
