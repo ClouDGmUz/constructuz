@@ -311,6 +311,9 @@ class LedgerViewSet(ClientChildViewSet):
         return (
             LedgerEntry.objects.for_client(self.get_client())
             .select_related("created_by")
+            # `is_banked` asks whether a cashbox row points at each entry; the
+            # join here answers it for the whole page rather than once per row.
+            .select_related("cashbox_entry")
             .order_by("-occurred_on", "-created_at")
         )
 
