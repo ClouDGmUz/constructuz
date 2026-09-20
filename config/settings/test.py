@@ -6,6 +6,15 @@ from .base import BASE_DIR, REST_FRAMEWORK, env
 DEBUG = False
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
+# Fixed, so the suite is self-contained.
+#
+# base.py reads SECRET_KEY from the environment or a .env, which is right for
+# every real deployment and wrong here: it made a test run depend on whoever
+# ran it already having a .env on disk. It passed on a laptop and failed the
+# moment CI checked out a bare tree. Nothing signed with this key outlives the
+# process that made it.
+SECRET_KEY = "test-secret-key-not-used-outside-the-suite"  # noqa: S105
+
 # SQLite in memory by default, so a local run costs nothing to set up.
 #
 # CI sets TEST_DATABASE_URL to a real Postgres, and so can you. That run is the
