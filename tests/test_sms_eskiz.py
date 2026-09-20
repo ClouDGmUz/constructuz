@@ -172,3 +172,24 @@ def test_balance_and_status_are_read_back():
 
     assert provider.balance() == Decimal("12345")
     assert provider.status("some-id") == "DELIVRD"
+
+
+def test_status_detail_reads_parts_and_cost():
+    provider = EskizProvider()
+    scripted(
+        provider,
+        [
+            FakeResponse(200, {"data": {"token": "T1"}}),
+            FakeResponse(
+                200,
+                {"data": {"status": "DELIVRD", "parts_count": "2", "total_price": "300"}},
+            ),
+        ],
+    )
+
+    result = provider.status_detail("some-id")
+
+    assert result.status == "DELIVRD"
+    assert result.parts == 2
+    assert result.cost == 30000  # 300 so'm in minor units
+    assert result.currency == "UZS"

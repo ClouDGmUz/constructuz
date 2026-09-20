@@ -216,7 +216,10 @@ class SmsMessage(BaseModel):
     #: The gateway's latest word on delivery: ``waiting``, ``DELIVRD``, …
     provider_status = models.CharField(max_length=32, blank=True)
     parts_count = models.PositiveIntegerField(null=True, blank=True)
+    #: What the gateway charged, in minor units of ``cost_currency``. Filled by
+    #: ``sms_sync_status`` from the provider's status report.
     cost = models.BigIntegerField(null=True, blank=True)
+    cost_currency = models.CharField(max_length=3, blank=True, default="UZS")
     error = models.TextField(blank=True)
 
     sent_at = models.DateTimeField(null=True, blank=True)
@@ -240,6 +243,8 @@ class SmsMessage(BaseModel):
             # The worker's whole query: due rows, oldest first.
             models.Index(fields=["status", "next_attempt_at"]),
             models.Index(fields=["to_phone", "-created_at"]),
+            # The reports screen: one team's messages, newest first.
+            models.Index(fields=["team", "-created_at"]),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -292,6 +297,29 @@ class SmsMessage(BaseModel):
         self.error = error[:2000]
         self.failed_at = timezone.now()
         self.save(update_fields=["status", "attempts", "error", "failed_at", "updated_at"])
+
+    def mark_synced(self, result) -> None:
+        """Record what a provider status report said, without changing the state.
+
+        Only the fields the gateway actually returned are touched, so a report
+        that omits the cost never blanks a cost recorded earlier.
+        """
+        fields = ["provider_status", "updated_at"]
+        self.provider_status = result.status or self.provider_status
+        if result.parts is not None:
+            self.parts_count = result.parts
+            fields.append("parts_count")
+        if result.cost is not None:
+            self.cost = result.cost
+            fields.append("cost")
+        if result.currency and result.currency != self.cost_currency:
+            self.cost_currency = result.currency
+            fields.append("cost_currency")
+        delivered = (result.status or "").upper() in {"DELIVRD", "DELIVERED"}
+        if delivered and self.delivered_at is None:
+            self.delivered_at = timezone.now()
+            fields.append("delivered_at")
+        self.save(update_fields=fields)
 
     def mark_delivered(self, provider_status: str) -> None:
         self.provider_status = provider_status

@@ -76,6 +76,21 @@ class SendResult:
     raw: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class StatusResult:
+    """What the provider's status report says about a message already sent.
+
+    ``cost`` is minor units of ``currency``, matching how the rest of the
+    project stores money; ``None`` where the gateway does not report it.
+    """
+
+    status: str = ""
+    parts: int | None = None
+    cost: int | None = None
+    currency: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
 @runtime_checkable
 class SmsProvider(Protocol):
     """What :func:`apps.sms.providers.get_provider` returns."""
@@ -103,6 +118,10 @@ class SmsProvider(Protocol):
 
     def status(self, provider_message_id: str) -> str:
         """The provider's current word on a message we already sent."""
+        ...
+
+    def status_detail(self, provider_message_id: str) -> StatusResult:
+        """Status, parts and cost in one call, where the gateway offers them."""
         ...
 
     def balance(self) -> Decimal | None:
@@ -154,6 +173,9 @@ class BaseSmsProvider:
 
     def status(self, provider_message_id: str) -> str:
         raise NotImplementedError
+
+    def status_detail(self, provider_message_id: str) -> StatusResult:
+        return StatusResult(status=self.status(provider_message_id))
 
     def balance(self) -> Decimal | None:
         return None

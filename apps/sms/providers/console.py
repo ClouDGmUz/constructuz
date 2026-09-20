@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
-from .base import BaseSmsProvider, OutgoingSms, SendResult
+from .base import BaseSmsProvider, OutgoingSms, SendResult, StatusResult
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,9 @@ class ConsoleProvider(BaseSmsProvider):
 
     def status(self, provider_message_id: str) -> str:
         return "DELIVRD"
+
+    def status_detail(self, provider_message_id: str) -> StatusResult:
+        return StatusResult(status="DELIVRD", parts=1)
 
     def balance(self) -> Decimal | None:
         # Unbounded: nothing is billed.
