@@ -311,9 +311,12 @@ class LedgerViewSet(ClientChildViewSet):
         return (
             LedgerEntry.objects.for_client(self.get_client())
             .select_related("created_by")
-            # `is_banked` asks whether a cashbox row points at each entry; the
-            # join here answers it for the whole page rather than once per row.
-            .select_related("cashbox_entry")
+            # Both of these are reverse OneToOnes the serializer reads on every
+            # row — `is_banked` asks whether a cashbox row points at the entry,
+            # `is_reversed` whether a reversal does. Without the joins each row
+            # costs its own query, which is invisible on a page of three and
+            # linear on a page of two hundred.
+            .select_related("cashbox_entry", "reversal")
             .order_by("-occurred_on", "-created_at")
         )
 

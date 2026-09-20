@@ -596,7 +596,8 @@ def statement(client: Client, currency: str, *, since: date | None = None) -> li
     entries = (
         LedgerEntry.objects.for_client(client)
         .in_currency(currency)
-        .select_related("created_by")
+        # `reversal` is a reverse OneToOne the serializer reads per row.
+        .select_related("created_by", "reversal")
         .order_by("occurred_on", "created_at")
     )
     if since is not None:

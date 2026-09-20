@@ -1016,6 +1016,14 @@ python manage.py tg_send                    # drain the Telegram outbox (cron)
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.
 
+`tests/test_query_counts.py` guards a different property from the rest of the
+suite: that a list endpoint costs the same number of queries for ten rows as it
+does for one. The assertion is a comparison rather than a hard number, because
+`assertNumQueries(7)` breaks on every honest refactor and teaches the next
+person to bump the constant without reading why it moved. It found two N+1s the
+day it was written — `is_reversed` on both the ledger and the cashbox walks a
+reverse OneToOne, and neither list was joining it.
+
 Every pull request runs the same five checks on GitHub Actions
 (`.github/workflows/ci.yml`): ruff, `black --check`, `makemigrations --check`,
 the OpenAPI schema, and the suite — the last on **both** SQLite and Postgres.
