@@ -403,7 +403,14 @@ def apply_invoice(invoice: Invoice) -> Subscription:
     webhook and an admin clicking "mark paid" after the gateway already did all
     land here, and only the first one moves anything.
     """
-    invoice = Invoice.objects.select_for_update().select_related("plan").get(pk=invoice.pk)
+    # ``of=("self",)`` locks the invoice row and not the plan joined beside it.
+    # Invoice.plan is nullable, so select_related() makes it a LEFT OUTER JOIN,
+    # and Postgres refuses FOR UPDATE on the nullable side of one. SQLite emits
+    # no FOR UPDATE at all and so agrees with anything, which is how this got
+    # as far as it did — the CI Postgres pass is what found it.
+    invoice = (
+        Invoice.objects.select_for_update(of=("self",)).select_related("plan").get(pk=invoice.pk)
+    )
     subscription = (
         Subscription.objects.select_for_update()
         .select_related("plan")
