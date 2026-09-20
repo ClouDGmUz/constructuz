@@ -43,17 +43,37 @@ client that was removed keeps its history and can be brought back.
 from __future__ import annotations
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.billing.money import format_minor
 from apps.core.models import BaseModel
+from apps.sms.templating import extract_variables
+
+#: Placeholders a team may use in a reminder body.
+ALLOWED_REMINDER_VARIABLES = frozenset(
+    {"client_name", "amount", "due_date", "days_left", "days_overdue"}
+)
 
 
 def default_country() -> str:
     """Country new clients start in; ``DEFAULT_COUNTRY`` in settings."""
     return getattr(settings, "DEFAULT_COUNTRY", "") or ""
+
+
+def default_before_offsets() -> list[int]:
+    """A new team's reminder ladder starts as the deployment's."""
+    return [int(day) for day in getattr(settings, "CRM_REMINDER_BEFORE_OFFSETS", [7, 5, 3])]
+
+
+def default_overdue_offsets() -> list[int]:
+    return [int(day) for day in getattr(settings, "CRM_REMINDER_OVERDUE_OFFSETS", [1, 3, 7])]
+
+
+def default_on_due() -> bool:
+    return bool(getattr(settings, "CRM_REMINDER_ON_DUE", True))
 
 
 class ClientKind(models.TextChoices):
@@ -463,6 +483,63 @@ class ScheduledPayment(BaseModel):
         return self.cancelled_at is not None
 
 
+class ReminderSettings(BaseModel):
+    """One team's reminder policy, overriding the deployment defaults.
+
+    A team that has never opened the settings screen has no row, and the worker
+    falls back to ``settings.CRM_REMINDER_*``. Creating a row with offsets
+    turns the ladder into the team's own; ``is_enabled`` off silences it
+    entirely. The three bodies override the global templates when set, and fall
+    back to them when blank.
+    """
+
+    team = models.OneToOneField(
+        "teams.Team", related_name="reminder_settings", on_delete=models.CASCADE
+    )
+    is_enabled = models.BooleanField(_("enabled"), default=True)
+
+    #: Positive day counts. Empty means "no reminder on this side". A new row
+    #: starts from the deployment defaults, not silent.
+    before_offsets = models.JSONField(_("days before"), default=default_before_offsets, blank=True)
+    on_due = models.BooleanField(_("on the due day"), default=default_on_due)
+    overdue_offsets = models.JSONField(_("days after"), default=default_overdue_offsets, blank=True)
+
+    #: Blank falls back to the global SMS template for that situation.
+    before_body = models.TextField(_("before-due message"), blank=True)
+    due_body = models.TextField(_("due-day message"), blank=True)
+    overdue_body = models.TextField(_("overdue message"), blank=True)
+
+    class Meta:
+        verbose_name = _("reminder settings")
+        verbose_name_plural = _("reminder settings")
+
+    def __str__(self) -> str:
+        return f"Reminders for {self.team}"
+
+    def clean(self) -> None:
+        """Offsets are positive whole days; bodies use only known placeholders."""
+        super().clean()
+        errors: dict[str, str] = {}
+        for field in ("before_offsets", "overdue_offsets"):
+            values = getattr(self, field) or []
+            if not all(isinstance(value, int) and value > 0 for value in values):
+                errors[field] = _("Use positive whole numbers of days.")
+        for field in ("before_body", "due_body", "overdue_body"):
+            body = getattr(self, field) or ""
+            unknown = set(extract_variables(body)) - ALLOWED_REMINDER_VARIABLES
+            if unknown:
+                errors[field] = _("Unknown variables: %s.") % ", ".join(sorted(unknown))
+        if errors:
+            raise ValidationError(errors)
+
+    def body_for(self, slot: str) -> str:
+        return {
+            "before": self.before_body,
+            "due": self.due_body,
+            "overdue": self.overdue_body,
+        }.get(slot, "")
+
+
 class PaymentReminder(BaseModel):
     """One reminder decision for one instalment at one offset.
 
@@ -471,6 +548,9 @@ class PaymentReminder(BaseModel):
     again — or two workers at once — cannot send a second message. ``status``
     says what happened; a ``skipped`` row is retried on a later run within the
     same window (for example once a template or a provider is in place).
+
+    A manual send has ``offset_days`` null and ``is_manual`` set: it is not part
+    of the ladder, so it is not constrained to fire once.
 
     The message itself is a :class:`apps.sms.models.SmsMessage` in the outbox;
     this table is the reason it exists, not a copy of it.
@@ -485,7 +565,9 @@ class PaymentReminder(BaseModel):
         ScheduledPayment, related_name="reminders", on_delete=models.CASCADE
     )
     #: Days from the due date: negative before, 0 on the day, positive after.
-    offset_days = models.IntegerField(_("offset"), db_index=True)
+    #: Null on a manual send.
+    offset_days = models.IntegerField(_("offset"), null=True, blank=True, db_index=True)
+    is_manual = models.BooleanField(_("manual"), default=False)
     #: Snapshot, so the row still reads correctly if the instalment moves.
     due_on = models.DateField(_("due on"), db_index=True)
     template_code = models.CharField(_("template"), max_length=60, blank=True)
@@ -507,14 +589,18 @@ class PaymentReminder(BaseModel):
         verbose_name_plural = _("payment reminders")
         ordering = ["-created_at"]
         constraints = [
+            # One per offset; manual sends (null offset) are unconstrained.
             models.UniqueConstraint(
-                fields=["installment", "offset_days"], name="one_reminder_per_installment_offset"
+                fields=["installment", "offset_days"],
+                condition=models.Q(offset_days__isnull=False),
+                name="one_reminder_per_installment_offset",
             ),
         ]
         indexes = [models.Index(fields=["status", "due_on"], name="crm_reminder_status_due")]
 
     def __str__(self) -> str:
-        return f"{self.installment_id} @ {self.offset_days:+d} [{self.status}]"
+        at = "manual" if self.offset_days is None else f"{self.offset_days:+d}"
+        return f"{self.installment_id} @ {at} [{self.status}]"
 
 
 class LedgerEntryKind(models.TextChoices):

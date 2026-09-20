@@ -5,12 +5,21 @@ from datetime import date, timedelta
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.urls import reverse
 
 from apps.billing.money import format_minor
-from apps.crm.models import Client, LedgerEntry, PaymentReminder, PaymentSchedule, ScheduledPayment
+from apps.crm.models import (
+    Client,
+    LedgerEntry,
+    PaymentReminder,
+    PaymentSchedule,
+    ReminderSettings,
+    ScheduledPayment,
+)
 from apps.crm.reminders import run_payment_reminders
 from apps.sms.models import SmsMessage, SmsProviderConfig, SmsTemplate
-from apps.teams.services import create_team
+from apps.teams.roles import Role
+from apps.teams.services import add_member_by_phone, create_team
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
@@ -226,3 +235,146 @@ def test_the_command_reports_and_is_safe_to_repeat(client, leader, provider, tem
 
     assert SmsMessage.objects.count() == 1
     assert "1 queued" in capsys.readouterr().out
+
+
+# --- per-team settings ------------------------------------------------------
+
+
+def test_a_team_offset_override_narrows_the_ladder(client, leader, provider, templates):
+    ReminderSettings.objects.create(team=client.team, before_offsets=[5])
+    make_installment(client=client, leader=leader, due_on=TODAY + timedelta(days=7))
+    make_installment(client=client, leader=leader, due_on=TODAY + timedelta(days=5))
+
+    run_payment_reminders(today=TODAY)
+
+    assert PaymentReminder.objects.count() == 1
+    assert PaymentReminder.objects.get().offset_days == -5
+
+
+def test_disabling_reminders_silences_the_team(client, leader, provider, templates):
+    ReminderSettings.objects.create(team=client.team, is_enabled=False)
+    make_installment(client=client, leader=leader, due_on=TODAY)
+
+    run_payment_reminders(today=TODAY)
+    assert SmsMessage.objects.count() == 0
+
+
+def test_a_team_body_override_is_used(client, leader, provider, templates):
+    ReminderSettings.objects.create(team=client.team, before_body="Hi {{ client_name }}!")
+    make_installment(client=client, leader=leader, due_on=TODAY + timedelta(days=7))
+
+    run_payment_reminders(today=TODAY)
+
+    assert SmsMessage.objects.get().body == "Hi Nurafshon Qurilish!"
+
+
+# --- the API ----------------------------------------------------------------
+
+
+@pytest.fixture
+def leader_client(api_client, leader):
+    api_client.force_authenticate(user=leader)
+    return api_client
+
+
+def settings_url(team) -> str:
+    return reverse("crm-reminders:settings", kwargs={"team_pk": team.pk})
+
+
+def log_url(team, client) -> str:
+    return reverse("crm-reminders:client-log", kwargs={"team_pk": team.pk, "client_pk": client.pk})
+
+
+def send_url(team, installment) -> str:
+    return reverse(
+        "crm-reminders:manual-send",
+        kwargs={"team_pk": team.pk, "installment_pk": installment.pk},
+    )
+
+
+def test_settings_read_the_deployment_defaults(leader_client, team):
+    response = leader_client.get(settings_url(team))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["using_defaults"] is True
+    assert body["before_offsets"] == [7, 5, 3]
+    assert "client_name" in body["placeholders"]
+
+
+def test_settings_patch_creates_a_row(leader_client, team):
+    response = leader_client.patch(
+        settings_url(team),
+        {"before_offsets": [5, 1], "due_body": "Pay {{ amount }} today."},
+        format="json",
+    )
+    assert response.status_code == 200
+    assert response.json()["using_defaults"] is False
+    row = ReminderSettings.objects.get(team=team)
+    assert row.before_offsets == [1, 5]
+    assert row.due_body == "Pay {{ amount }} today."
+
+
+def test_settings_reject_an_unknown_variable(leader_client, team):
+    response = leader_client.patch(settings_url(team), {"due_body": "Hi {{ oops }}"}, format="json")
+    assert response.status_code == 400
+
+
+def test_a_member_cannot_read_settings(member_client, team):
+    assert member_client.get(settings_url(team)).status_code == 403
+
+
+def test_an_outsider_is_a_404(api_client, outsider, team):
+    api_client.force_authenticate(user=outsider)
+    assert api_client.get(settings_url(team)).status_code == 404
+
+
+def test_the_client_log_lists_reminders(leader_client, client, leader, provider, templates):
+    make_installment(client=client, leader=leader, due_on=TODAY + timedelta(days=7))
+    run_payment_reminders(today=TODAY)
+
+    response = leader_client.get(log_url(client.team, client))
+    assert response.status_code == 200
+    rows = response.json()
+    assert len(rows) == 1
+    assert rows[0]["offset_days"] == -7
+    assert rows[0]["status"] == PaymentReminder.Status.QUEUED
+
+
+def test_manual_send_queues_a_message(leader_client, client, leader, provider, templates):
+    installment = make_installment(client=client, leader=leader, due_on=TODAY)
+
+    response = leader_client.post(send_url(client.team, installment), format="json")
+
+    assert response.status_code == 201
+    assert response.json()["is_manual"] is True
+    assert SmsMessage.objects.count() == 1
+    assert PaymentReminder.objects.get().is_manual is True
+
+
+def test_manual_send_on_a_settled_instalment_is_a_conflict(
+    leader_client, client, leader, provider, templates
+):
+    installment = make_installment(client=client, leader=leader, due_on=TODAY)
+    pay(installment, 1_000_000)
+
+    response = leader_client.post(send_url(client.team, installment), format="json")
+
+    assert response.status_code == 409
+    assert SmsMessage.objects.count() == 0
+
+
+@pytest.fixture
+def member(db):
+    return User.objects.create_user(phone="+998905556677", first_name="Mem")
+
+
+@pytest.fixture
+def member_client(api_client, leader, team, member):
+    add_member_by_phone(team=team, phone=member.phone, role=Role.MEMBER, actor=leader)
+    api_client.force_authenticate(user=member)
+    return api_client
+
+
+@pytest.fixture
+def outsider(db):
+    return User.objects.create_user(phone="+998909998877", first_name="Out")

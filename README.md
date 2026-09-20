@@ -475,6 +475,22 @@ python manage.py crm_payment_reminders --dry-run
 python manage.py crm_payment_reminders --date 2026-03-10
 ```
 
+### Per-team settings
+
+The deployment defaults above are what a team gets until it sets its own. A
+leader tunes them from **Settings → Reminders** in the app — on/off, the
+offsets on each side, and the three message bodies (a blank box falls back to
+the global template). The same through the API, all leader-only (`sms.manage`):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET/PATCH | `/api/v1/teams/<id>/reminders/settings/` | The team's policy, or the defaults |
+| GET | `/api/v1/teams/<id>/reminders/clients/<id>/` | Every reminder for one client |
+| POST | `/api/v1/teams/<id>/reminders/installments/<id>/send/` | Text one instalment now |
+
+A `ReminderSettings` row is created on first save; until then the global
+defaults apply, so nothing changes for teams that never open the screen.
+
 ### What is enforced
 
 - **Once per instalment per offset.** `PaymentReminder` is unique on
@@ -492,7 +508,11 @@ python manage.py crm_payment_reminders --date 2026-03-10
 - **Templates are the three situations**, not one per offset:
   `payment_reminder`, `payment_due_today`, `payment_overdue`, seeded in Uzbek
   and editable in the SMS admin. Context: `{{ client_name }}`, `{{ amount }}`,
-  `{{ due_date }}`, `{{ days_left }}`, `{{ days_overdue }}`.
+  `{{ due_date }}`, `{{ days_left }}`, `{{ days_overdue }}`. A team can override
+  the wording per situation; a blank override uses the global body.
+- **Manual sends are logged too.** A leader can text one instalment now from the
+  client's money screen; it is recorded in the same log, marked `manual`, and
+  is deliberately repeatable.
 
 ## SMS
 
@@ -700,6 +720,9 @@ python manage.py tg_poll
 | POST | `/api/v1/auth/password/set/` | Bearer | Set or change password |
 | POST | `/api/v1/telegram/webhook/<secret>/` | secret | Telegram updates |
 | POST | `/api/v1/sms/callbacks/<provider>/` | secret* | SMS delivery report (*only when `SMS_CALLBACK_SECRET` is set) |
+| GET/PATCH | `/api/v1/teams/<id>/reminders/settings/` | leader | Reminder policy · set it |
+| GET | `/api/v1/teams/<id>/reminders/clients/<id>/` | leader | Every reminder for one client |
+| POST | `/api/v1/teams/<id>/reminders/installments/<id>/send/` | leader | Text one instalment now |
 | POST | `/api/v1/ops/accounts/` | **staff** | Provision a customer: account + team + leader |
 | GET | `/api/v1/me/clients/` | Bearer | Clients across every team you are on |
 | GET | `/api/v1/me/calendar/` | Bearer | Agreed payment dates in a window |
