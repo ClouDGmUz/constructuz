@@ -129,7 +129,9 @@ class TeamViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         team = self.get_object()
-        serializer = TeamWriteSerializer(team, data=request.data, partial=kwargs.get("partial", False))
+        serializer = TeamWriteSerializer(
+            team, data=request.data, partial=kwargs.get("partial", False)
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(TeamSerializer(team, context=self.get_serializer_context()).data)

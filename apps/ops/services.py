@@ -104,9 +104,7 @@ def set_seats(*, subscription: Subscription, seats: int, actor=None) -> Subscrip
     subscription.seats = seats
     subscription.save(update_fields=["seats"])
 
-    logger.info(
-        "Subscription %s seats set to %s by %s", subscription.pk, seats, _actor_id(actor)
-    )
+    logger.info("Subscription %s seats set to %s by %s", subscription.pk, seats, _actor_id(actor))
     return subscription
 
 

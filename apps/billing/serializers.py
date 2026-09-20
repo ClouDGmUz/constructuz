@@ -209,8 +209,7 @@ class RenewSerializer(serializers.Serializer):
 class CancelSerializer(serializers.Serializer):
     at_period_end = serializers.BooleanField(
         default=True,
-        help_text="True keeps access until the paid period runs out; "
-        "False ends it immediately.",
+        help_text="True keeps access until the paid period runs out; " "False ends it immediately.",
     )
 
 

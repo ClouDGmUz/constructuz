@@ -163,9 +163,7 @@ class Subscription(BaseModel):
     #: Statuses that let a team through the paywall.
     USABLE = frozenset({Status.TRIALING, Status.ACTIVE})
 
-    team = models.OneToOneField(
-        "teams.Team", related_name="subscription", on_delete=models.CASCADE
-    )
+    team = models.OneToOneField("teams.Team", related_name="subscription", on_delete=models.CASCADE)
     plan = models.ForeignKey(Plan, related_name="subscriptions", on_delete=models.PROTECT)
 
     status = models.CharField(
@@ -376,9 +374,9 @@ class Invoice(BaseModel):
     def amount_paid(self) -> int:
         """Minor units actually settled against this invoice."""
         return (
-            self.payments.filter(status=Payment.Status.PAID).aggregate(
-                total=models.Sum("amount")
-            )["total"]
+            self.payments.filter(status=Payment.Status.PAID).aggregate(total=models.Sum("amount"))[
+                "total"
+            ]
             or 0
         )
 
@@ -486,9 +484,7 @@ class WebhookEvent(BaseModel):
         verbose_name_plural = _("webhook events")
         ordering = ["-created_at"]
         constraints = [
-            models.UniqueConstraint(
-                fields=["gateway", "event_id"], name="one_event_per_gateway"
-            ),
+            models.UniqueConstraint(fields=["gateway", "event_id"], name="one_event_per_gateway"),
         ]
 
     def __str__(self) -> str:
@@ -499,6 +495,7 @@ class WebhookEvent(BaseModel):
         self.error = error[:2000]
         self.processed_at = timezone.now()
         self.save(update_fields=["status", "error", "processed_at"])
+
 
 # --- choice-set aliases ----------------------------------------------------
 #

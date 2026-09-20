@@ -248,9 +248,7 @@ def test_a_settled_date_stays_on_the_calendar_and_says_so(api_client, leader, te
     due = date.today() + timedelta(days=5)
     _, installment = scheduled(client, leader, due)
 
-    record_payment(
-        client=client, amount=UZS_1M, currency=Currency.UZS, installment=installment
-    )
+    record_payment(client=client, amount=UZS_1M, currency=Currency.UZS, installment=installment)
 
     item = auth(api_client, leader).get(CALENDAR_URL).data["items"][0]
     # The day the money was expected is still that day; what changed is that
@@ -293,7 +291,9 @@ def test_totals_are_per_currency_and_never_added(api_client, leader, team):
     )
     add_installment(schedule=usd, due_on=due, amount=200_000)
 
-    totals = {row["currency"]: row for row in auth(api_client, leader).get(CALENDAR_URL).data["totals"]}
+    totals = {
+        row["currency"]: row for row in auth(api_client, leader).get(CALENDAR_URL).data["totals"]
+    }
     assert totals["UZS"]["expected"] == UZS_1M
     assert totals["USD"]["expected"] == 200_000
     assert set(totals) == {"UZS", "USD"}

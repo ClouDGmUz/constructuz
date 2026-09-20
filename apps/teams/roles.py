@@ -102,9 +102,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
     # A member can see the team and who is in it, and keep the client list
     # up to date. Nothing else.
-    Role.MEMBER: frozenset(
-        {TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT}
-    ),
+    Role.MEMBER: frozenset({TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT}),
 }
 
 

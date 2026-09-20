@@ -37,9 +37,7 @@ PROMPT_SHARE = (
     "Tap the button below to confirm <b>{phone}</b> and finish signing in.\n\n"
     "Telegram sends us the number registered to your account — we never see your password."
 )
-UNKNOWN_START = (
-    "Hi! Start the login from the app and I'll confirm your phone number here."
-)
+UNKNOWN_START = "Hi! Start the login from the app and I'll confirm your phone number here."
 EXPIRED = "That login link has expired. Request a new one in the app."
 MISMATCH = (
     "That's not the number the login was started with, so I stopped the sign-in. "
@@ -206,9 +204,11 @@ def bind_user(*, phone: str, telegram_id: int, message: dict) -> User | None:
     user.telegram_username = (sender.get("username") or "")[:64]
     user.is_phone_verified = True
     user.save(
-        update_fields=["telegram_id", "telegram_username", "is_phone_verified", "password"]
-        if created
-        else ["telegram_id", "telegram_username", "is_phone_verified"]
+        update_fields=(
+            ["telegram_id", "telegram_username", "is_phone_verified", "password"]
+            if created
+            else ["telegram_id", "telegram_username", "is_phone_verified"]
+        )
     )
     return user
 

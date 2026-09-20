@@ -104,9 +104,7 @@ def test_password_login_blocked_for_telegram_only_accounts(api_client, user):
 def test_refresh_and_logout(api_client, user):
     user.set_password(PASSWORD)
     user.save()
-    tokens = api_client.post(
-        reverse("users:login"), {"phone": PHONE, "password": PASSWORD}
-    ).data
+    tokens = api_client.post(reverse("users:login"), {"phone": PHONE, "password": PASSWORD}).data
 
     refreshed = api_client.post(reverse("users:token-refresh"), {"refresh": tokens["refresh"]})
     assert refreshed.status_code == 200

@@ -167,9 +167,7 @@ class TeamSubscriptionView(_TeamScoped):
             )
 
         try:
-            invoice = subscribe(
-                team=team, plan=plan, seats=data.get("seats"), actor=request.user
-            )
+            invoice = subscribe(team=team, plan=plan, seats=data.get("seats"), actor=request.user)
             body = _checkout_payload(
                 invoice,
                 gateway=data.get("gateway", ""),
@@ -220,9 +218,7 @@ class TeamSeatsView(_TeamScoped):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         try:
-            invoice = purchase_seats(
-                team=team, additional=data["additional"], actor=request.user
-            )
+            invoice = purchase_seats(team=team, additional=data["additional"], actor=request.user)
             body = _checkout_payload(
                 invoice,
                 gateway=data.get("gateway", ""),
@@ -305,17 +301,13 @@ class TeamInvoiceViewSet(viewsets.ViewSet):
 
     def _invoice(self, team: Team, pk) -> Invoice:
         return get_object_or_404(
-            Invoice.objects.filter(subscription__team=team).prefetch_related(
-                "lines", "payments"
-            ),
+            Invoice.objects.filter(subscription__team=team).prefetch_related("lines", "payments"),
             pk=pk,
         )
 
     @extend_schema(
         parameters=[
-            OpenApiParameter(
-                "status", str, description="Filter by invoice status, e.g. `open`."
-            )
+            OpenApiParameter("status", str, description="Filter by invoice status, e.g. `open`.")
         ],
         responses={200: InvoiceSerializer(many=True)},
     )

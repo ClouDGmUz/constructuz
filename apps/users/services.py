@@ -140,9 +140,9 @@ def issue_tokens(session: PhoneLoginSession) -> dict:
 
 def _expire_open_sessions(phone: str) -> None:
     """Only one login attempt per phone may be outstanding at a time."""
-    PhoneLoginSession.objects.filter(
-        phone=phone, status=PhoneLoginSession.Status.PENDING
-    ).update(status=PhoneLoginSession.Status.FAILED)
+    PhoneLoginSession.objects.filter(phone=phone, status=PhoneLoginSession.Status.PENDING).update(
+        status=PhoneLoginSession.Status.FAILED
+    )
 
 
 def _enforce_rate_limit(phone: str) -> None:

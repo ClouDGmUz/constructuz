@@ -25,9 +25,7 @@ class TelegramError(RuntimeError):
 class TelegramBot:
     def __init__(self, token: str, timeout: float = 10.0):
         if not token:
-            raise TelegramError(
-                "TELEGRAM_BOT_TOKEN is not configured. Get one from @BotFather."
-            )
+            raise TelegramError("TELEGRAM_BOT_TOKEN is not configured. Get one from @BotFather.")
         self._token = token
         self._timeout = timeout
 

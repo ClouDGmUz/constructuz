@@ -37,9 +37,7 @@ def create_team(*, name: str, created_by, description: str = "") -> Team:
     together or neither is.
     """
     team = Team.objects.create(name=name, description=description, created_by=created_by)
-    Membership.objects.create(
-        team=team, user=created_by, role=Role.LEADER, added_by=created_by
-    )
+    Membership.objects.create(team=team, user=created_by, role=Role.LEADER, added_by=created_by)
     return team
 
 
@@ -78,13 +76,9 @@ def add_member_by_phone(*, team: Team, phone: str, role: str, actor) -> dict:
         existing = Membership.objects.filter(team=team, user=user).first()
         if existing is not None:
             raise TeamError("That person is already on this team.", code="already_member")
-        membership = Membership.objects.create(
-            team=team, user=user, role=role, added_by=actor
-        )
+        membership = Membership.objects.create(team=team, user=user, role=role, added_by=actor)
         # Any invite still waiting for this number is now redundant.
-        Invite.objects.filter(
-            team=team, phone=phone, status=Invite.Status.PENDING
-        ).update(
+        Invite.objects.filter(team=team, phone=phone, status=Invite.Status.PENDING).update(
             status=Invite.Status.ACCEPTED, accepted_at=timezone.now(), accepted_by=user
         )
         return {"membership": membership}
@@ -113,9 +107,7 @@ def remove_member(*, team: Team, user, actor) -> None:
     if membership is None:
         raise TeamError("That person is not on this team.", code="not_a_member")
     if membership.is_leader:
-        raise TeamError(
-            "Transfer leadership before removing the leader.", code="leader_protected"
-        )
+        raise TeamError("Transfer leadership before removing the leader.", code="leader_protected")
     membership.delete()
 
 
@@ -134,9 +126,7 @@ def set_member_role(*, team: Team, user, role: str, actor) -> Membership:
         raise TeamError("That person is not on this team.", code="not_a_member")
 
     if role == Role.LEADER:
-        raise TeamError(
-            "Use the transfer endpoint to move leadership.", code="use_transfer"
-        )
+        raise TeamError("Use the transfer endpoint to move leadership.", code="use_transfer")
     if membership.is_leader:
         raise TeamError(
             "The leader cannot be demoted directly. Transfer leadership instead.",

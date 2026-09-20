@@ -404,8 +404,10 @@ def apply_invoice(invoice: Invoice) -> Subscription:
     land here, and only the first one moves anything.
     """
     invoice = Invoice.objects.select_for_update().select_related("plan").get(pk=invoice.pk)
-    subscription = Subscription.objects.select_for_update().select_related("plan").get(
-        pk=invoice.subscription_id
+    subscription = (
+        Subscription.objects.select_for_update()
+        .select_related("plan")
+        .get(pk=invoice.subscription_id)
     )
 
     if invoice.applied_at is not None:
@@ -733,9 +735,7 @@ def _create_invoice(
         grants_lifetime=lifetime,
         actor=actor,
     )
-    InvoiceLine.objects.bulk_create(
-        [InvoiceLine(invoice=invoice, **line) for line in lines]
-    )
+    InvoiceLine.objects.bulk_create([InvoiceLine(invoice=invoice, **line) for line in lines])
 
     # A zero-price plan (an internal or sponsored team) has nothing to settle,
     # so it is granted immediately rather than leaving an invoice nobody will

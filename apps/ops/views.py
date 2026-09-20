@@ -141,8 +141,7 @@ class OpsSubscriptionViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
                     queryset=Membership.objects.filter(role="leader").select_related("user"),
                     to_attr="_leader_rows",
                 )
-            )
-            .annotate(
+            ).annotate(
                 # Counted the same way the paywall counts it: members plus the
                 # invites still holding a seat.
                 seats_used_count=Count("team__memberships", distinct=True)
@@ -347,9 +346,7 @@ class OpsInvoiceViewSet(
         except BillingError as exc:
             return _error(exc)
 
-        logger.info(
-            "Invoice %s settled by hand by %s", invoice.number, request.user.pk
-        )
+        logger.info("Invoice %s settled by hand by %s", invoice.number, request.user.pk)
         return Response(OpsInvoiceSerializer(self._reread(invoice)).data)
 
     @extend_schema(
@@ -379,8 +376,11 @@ class OpsInvoiceViewSet(
 
 @extend_schema(tags=["ops"])
 class OpsPlanViewSet(
-    StaffOnly, mixins.ListModelMixin, mixins.RetrieveModelMixin,
-    mixins.UpdateModelMixin, viewsets.GenericViewSet
+    StaffOnly,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
 ):
     """The price list.
 
@@ -484,7 +484,11 @@ class OpsAccessRequestViewSet(StaffOnly, viewsets.ReadOnlyModelViewSet):
             {
                 **OpsAccessRequestSerializer(application).data,
                 "provisioned": ProvisionedAccountSerializer(
-                    {"user": user, "team": {"id": team.id, "name": team.name}, "user_created": created}
+                    {
+                        "user": user,
+                        "team": {"id": team.id, "name": team.name},
+                        "user_created": created,
+                    }
                 ).data,
             }
         )
@@ -661,9 +665,7 @@ class OpsUserViewSet(
         except services.ProvisionError as exc:
             return _error(exc)
 
-        return Response(
-            OpsMembershipSerializer(membership).data, status=status.HTTP_201_CREATED
-        )
+        return Response(OpsMembershipSerializer(membership).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         responses={204: OpenApiResponse(description="Removed from the team.")},

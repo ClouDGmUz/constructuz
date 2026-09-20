@@ -209,7 +209,11 @@ def _window(request) -> tuple[date, date, Response | None]:
     end = end or start + timedelta(days=30)
 
     if end < start:
-        return today, today, _error("bad_range", "The range has to end on or after the day it starts.")
+        return (
+            today,
+            today,
+            _error("bad_range", "The range has to end on or after the day it starts."),
+        )
     if (end - start).days > MAX_CALENDAR_DAYS:
         end = start + timedelta(days=MAX_CALENDAR_DAYS)
 
