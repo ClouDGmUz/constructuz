@@ -335,17 +335,28 @@ class ClientViewSet(TeamScopedViewSet):
 
     @extend_schema(
         responses={(200, XLSX_CONTENT_TYPE): bytes},
+        parameters=[
+            OpenApiParameter(
+                "lang",
+                str,
+                description="Template language: `en` (default) or `uz`.",
+            )
+        ],
         description=(
             "A blank workbook for import: the header row, the columns in the "
             "order import expects, dropdowns for the choice fields, and the "
-            "allowed values spelled out on their own sheet."
+            "allowed values spelled out on their own sheet. `?lang=uz` writes "
+            "the headings and labels in Uzbek; import reads either language."
         ),
     )
     @action(detail=False, methods=["get"])
     def template(self, request, team_pk=None):
         self.required_capability = CLIENT_VIEW
         self.get_team()
-        return _workbook_response(client_template(), "clients-template.xlsx")
+        # `?lang=uz` writes the headings, notes and dropdown labels in Uzbek.
+        # Import accepts either language, so the choice is only cosmetic.
+        lang = "uz" if str(request.query_params.get("lang", "")).lower().startswith("uz") else "en"
+        return _workbook_response(client_template(lang), "clients-template.xlsx")
 
     @extend_schema(
         request=ClientImportSerializer,

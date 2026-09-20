@@ -325,7 +325,10 @@ in memory. `GET .../clients/template/` returns the blank workbook — header row
 column order, a frozen header, an autofilter, dropdowns for the choice fields,
 the values behind them on a `Lists` sheet, and every heading carrying a comment
 that says whether it is required or optional — and `POST .../clients/import/`
-(multipart `file`) reads it back. Headers are matched loosely (case, spaces,
+(multipart `file`) reads it back. The template ships in **English and Uzbek**:
+`?lang=uz` writes the headings, notes, dropdown labels and guide in Uzbek, and
+import reads either language, because both sets of headings and both sets of
+choice labels are aliases. Headers are matched loosely (case, spaces,
 underscores and punctuation ignored, plus common aliases), so a sheet assembled
 by hand also imports. A row naming an `External ref` already on the team is
 **updated**; the rest are created, so a re-run corrects rather than duplicates,

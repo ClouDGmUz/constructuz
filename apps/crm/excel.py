@@ -179,8 +179,6 @@ COLUMNS: tuple[Column, ...] = (
 HEADERS: tuple[str, ...] = tuple(column.header for column in COLUMNS)
 FIELDS: tuple[str, ...] = tuple(column.field for column in COLUMNS)
 
-_FIELD_HEADERS: dict[str, str] = {column.field: column.header for column in COLUMNS}
-
 #: Choice-valued columns and the enum that knows their accepted values.
 CHOICES: dict[str, type] = {
     "kind": ClientKind,
@@ -189,6 +187,83 @@ CHOICES: dict[str, type] = {
 }
 
 DECIMAL_FIELDS = frozenset({"latitude", "longitude"})
+
+#: The blank template ships in English and Uzbek. The Uzbek headings and choice
+#: labels are extra aliases on import, so a sheet filled in from either template
+#: lands. Kept beside COLUMNS rather than on it, so the English sheet stays
+#: exactly what export writes and import reads.
+HEADERS_UZ: dict[str, str] = {
+    "name": "Mijoz nomi",
+    "kind": "Turi",
+    "status": "Holati",
+    "source": "Manba",
+    "phone": "Telefon raqami",
+    "email": "Email",
+    "country": "Davlat",
+    "region": "Viloyat",
+    "district": "Tuman",
+    "city": "Shahar",
+    "address_line": "Manzil",
+    "postal_code": "Pochta indeksi",
+    "latitude": "Kenglik",
+    "longitude": "Uzunlik",
+    "website": "Veb-sayt",
+    "tax_id": "STIR",
+    "external_ref": "Tashqi havola",
+    "owner_phone": "Mas'ul telefoni",
+}
+
+NOTES_UZ: dict[str, str] = {
+    "name": "Mijozning nomi. Qator usiz bo'lmaydigan yagona maydon.",
+    "kind": "Kompaniya yoki Jismoniy shaxs. Bo'sh bo'lsa — Kompaniya.",
+    "status": "Lid, Faol, Nofaol yoki Yo'qotilgan. Bo'sh bo'lsa — Lid.",
+    "source": "Sizni qanday topdi. Bo'sh bo'lsa — Boshqa.",
+    "phone": "Jamoaga har bir mijozga bitta telefon. Importda +998… ko'rinishiga keltiriladi.",
+    "latitude": "O'nlik daraja, masalan 41.311081.",
+    "longitude": "O'nlik daraja, masalan 69.240562.",
+    "external_ref": "Yangilash kaliti. Jamoada mavjud havola o'sha mijozni yangilaydi.",
+    "owner_phone": "Shu jamoada allaqachon bo'lgan odamning telefon raqami.",
+}
+
+#: The dropdown values in Uzbek. English labels and the raw values still import.
+CHOICE_LABELS_UZ: dict[str, dict[str, str]] = {
+    "kind": {"company": "Kompaniya", "individual": "Jismoniy shaxs"},
+    "status": {
+        "lead": "Lid",
+        "active": "Faol",
+        "inactive": "Nofaol",
+        "lost": "Yo'qotilgan",
+    },
+    "source": {
+        "referral": "Tavsiya",
+        "telegram": "Telegram",
+        "website": "Veb-sayt",
+        "call": "Kiruvchi qo'ng'iroq",
+        "walk_in": "O'zi kelgan",
+        "repeat": "Doimiy mijoz",
+        "other": "Boshqa",
+    },
+}
+
+_COLUMN_BY_FIELD: dict[str, Column] = {column.field: column for column in COLUMNS}
+
+
+def _header_for(column: Column, lang: str) -> str:
+    return HEADERS_UZ.get(column.field, column.header) if lang == "uz" else column.header
+
+
+def _note_for(column: Column, lang: str) -> str:
+    if lang == "uz":
+        return NOTES_UZ.get(column.field, column.note)
+    return column.note
+
+
+def _choice_label(field: str, value: str, lang: str) -> str:
+    english = dict(CHOICES[field].choices)[value]
+    if lang == "uz":
+        return CHOICE_LABELS_UZ.get(field, {}).get(value, str(english))
+    return str(english)
+
 
 _HEADER_FILL = PatternFill("solid", fgColor="FF132132")
 #: Required headings are pink, matching the app's "this is the one that
@@ -201,26 +276,51 @@ _TITLE_FONT = Font(bold=True, size=12)
 _HEADER_COMMENT_WIDTH = 280
 _HEADER_COMMENT_HEIGHT = 90
 
-_GUIDE_LINES = (
-    "How to fill this in",
-    "",
-    "· One client per row. The required and optional columns are listed below.",
-    "· Kind, Status and Source offer a dropdown; the lists live on the 'Lists' sheet.",
-    "· A phone number belongs to one client per team. Two rows with the same phone are refused.",
-    "· External ref is the update key. Re-importing a row with a reference that is already",
-    "  on the team updates that client instead of adding a second one.",
-    "· Owner phone must be the phone of somebody already on this team.",
-    "· Leave a cell empty to leave that field alone (on an update) or blank (on a new client).",
-    "",
-    "Numbers are normalised to E.164 (for example +998901234567) on import, so a number",
-    "written without a country code is read against the team's default region.",
-)
+_GUIDE_LINES: dict[str, tuple[str, ...]] = {
+    "en": (
+        "How to fill this in",
+        "",
+        "· One client per row. The required and optional columns are listed below.",
+        "· Kind, Status and Source offer a dropdown; the lists live on the 'Lists' sheet.",
+        "· A phone number belongs to one client per team. Two rows with the same phone are refused.",
+        "· External ref is the update key. Re-importing a row with a reference that is already",
+        "  on the team updates that client instead of adding a second one.",
+        "· Owner phone must be the phone of somebody already on this team.",
+        "· Leave a cell empty to leave that field alone (on an update) or blank (on a new client).",
+        "",
+        "Numbers are normalised to E.164 (for example +998901234567) on import, so a number",
+        "written without a country code is read against the team's default region.",
+    ),
+    "uz": (
+        "Qanday to'ldiriladi",
+        "",
+        "· Har bir qator — bitta mijoz. Majburiy va ixtiyoriy ustunlar quyida keltirilgan.",
+        "· Kind, Status va Source uchun ochiladigan ro'yxat bor; qiymatlar 'Lists' varag'ida.",
+        "· Telefon raqami jamoada bitta mijozga tegishli. Bir xil raqamli ikki qator qabul qilinmaydi.",
+        "· External ref — yangilash kaliti. Jamoada mavjud havola bilan qayta import qilinsa, u",
+        "  yangi qator qo'shish o'rniga o'sha mijozni yangilaydi.",
+        "· Owner phone — allaqachon shu jamoada bo'lgan odamning raqami bo'lishi kerak.",
+        "· Katakni bo'sh qoldirsangiz, o'sha maydon o'zgartirilmaydi (yangilashda) yoki bo'sh qoladi.",
+        "",
+        "Raqamlar import paytida E.164 ga (masalan +998901234567) keltiriladi, shuning uchun",
+        "davlat kodi yozilmagan raqam jamoaning standart mintaqasi bo'yicha o'qiladi.",
+    ),
+}
 
 
-def _required_optional_lines() -> list[str]:
+def _required_optional_lines(lang: str = "en") -> list[str]:
     """The legend: which headings a row cannot do without, and which it can."""
-    required = [column.header for column in COLUMNS if column.required]
-    optional = [column.header for column in COLUMNS if not column.required]
+    required = [_header_for(column, lang) for column in COLUMNS if column.required]
+    optional = [_header_for(column, lang) for column in COLUMNS if not column.required]
+    if lang == "uz":
+        return [
+            "Majburiy va ixtiyoriy ustunlar",
+            "",
+            f"Majburiy: {', '.join(required)}.",
+            f"Ixtiyoriy: {', '.join(optional)}.",
+            "",
+            "Pushti sarlavha — majburiy. Har bir sarlavha ustiga sichqonchani olib borsangiz, izoh chiqadi.",
+        ]
     return [
         "Required and optional columns",
         "",
@@ -311,8 +411,12 @@ def _size_columns(sheet) -> None:
 # --- template --------------------------------------------------------------
 
 
-def client_template() -> bytes:
+def client_template(lang: str = "en") -> bytes:
     """A blank workbook: the columns, the dropdowns, and the values behind them.
+
+    ``lang`` is ``"en"`` or ``"uz"`` — the headings, notes, dropdown labels and
+    guide are written in it. Import reads either language, because both headings
+    and both sets of choice labels are aliases.
 
     Built in the normal (not write-only) mode because a template needs data
     validations, which write-only sheets cannot carry. It is one sheet of
@@ -326,22 +430,26 @@ def client_template() -> bytes:
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}1"
 
     for position, column in enumerate(COLUMNS, start=1):
-        cell = sheet.cell(row=1, column=position, value=column.header)
+        cell = sheet.cell(row=1, column=position, value=_header_for(column, lang))
         cell.font = _HEADER_FONT
         cell.fill = _REQUIRED_FILL if column.required else _HEADER_FILL
         cell.alignment = _HEADER_ALIGNMENT
-        cell.comment = _header_comment(column)
+        cell.comment = _header_comment(column, lang)
 
-    ranges = _write_lists(workbook)
-    _write_guide(workbook)
-    _add_choice_validations(sheet, ranges)
+    ranges = _write_lists(workbook, lang)
+    _write_guide(workbook, lang)
+    _add_choice_validations(sheet, ranges, lang)
     return _to_bytes(workbook)
 
 
-def _header_comment(column: Column) -> Comment:
+def _header_comment(column: Column, lang: str = "en") -> Comment:
     """The note on a heading: required or optional, and what the column holds."""
-    lead = "Required." if column.required else "Optional."
-    text = f"{lead} {column.note}" if column.note else lead
+    if lang == "uz":
+        lead = "Majburiy." if column.required else "Ixtiyoriy."
+    else:
+        lead = "Required." if column.required else "Optional."
+    note = _note_for(column, lang)
+    text = f"{lead} {note}" if note else lead
     return Comment(
         text,
         "constructuz",
@@ -350,18 +458,18 @@ def _header_comment(column: Column) -> Comment:
     )
 
 
-def _write_lists(workbook: Workbook) -> dict[str, str]:
+def _write_lists(workbook: Workbook, lang: str = "en") -> dict[str, str]:
     """The allowed values on their own sheet, with the ranges that cite them."""
     sheet = workbook.create_sheet("Lists")
     ranges: dict[str, str] = {}
     for position, (field, enum) in enumerate(CHOICES.items(), start=1):
         letter = get_column_letter(position)
-        head = sheet.cell(row=1, column=position, value=_FIELD_HEADERS[field])
+        head = sheet.cell(row=1, column=position, value=_header_for(_COLUMN_BY_FIELD[field], lang))
         head.font = _HEADER_FONT
         head.fill = _HEADER_FILL
         head.alignment = _HEADER_ALIGNMENT
 
-        labels = [str(label) for _, label in enum.choices]
+        labels = [_choice_label(field, value, lang) for value, _ in enum.choices]
         for row, label in enumerate(labels, start=2):
             sheet.cell(row=row, column=position, value=label)
         ranges[field] = f"Lists!${letter}$2:${letter}${len(labels) + 1}"
@@ -371,27 +479,33 @@ def _write_lists(workbook: Workbook) -> dict[str, str]:
     return ranges
 
 
-def _write_guide(workbook: Workbook) -> None:
+def _write_guide(workbook: Workbook, lang: str = "en") -> None:
     sheet = workbook.create_sheet("Guide")
-    for line in _GUIDE_LINES:
+    for line in _GUIDE_LINES.get(lang, _GUIDE_LINES["en"]):
         sheet.append([line])
     sheet.append([""])
     legend_start = sheet.max_row + 1
-    for line in _required_optional_lines():
+    for line in _required_optional_lines(lang):
         sheet.append([line])
     sheet["A1"].font = _TITLE_FONT
     sheet.cell(row=legend_start, column=1).font = _TITLE_FONT
     sheet.column_dimensions["A"].width = 96
 
 
-def _add_choice_validations(sheet, ranges: dict[str, str]) -> None:
+def _add_choice_validations(sheet, ranges: dict[str, str], lang: str = "en") -> None:
     for field, formula in ranges.items():
         letter = get_column_letter(FIELDS.index(field) + 1)
         validation = DataValidation(type="list", formula1=formula, allow_blank=True)
-        validation.errorTitle = "Not an allowed value"
-        validation.error = "Pick one of the values offered by the dropdown."
-        validation.promptTitle = _FIELD_HEADERS[field]
-        validation.prompt = "Choose a value from the dropdown."
+        if lang == "uz":
+            validation.errorTitle = "Ruxsat etilmagan qiymat"
+            validation.error = "Ro'yxatdagi qiymatlardan birini tanlang."
+            validation.promptTitle = _header_for(_COLUMN_BY_FIELD[field], lang)
+            validation.prompt = "Ro'yxatdan qiymat tanlang."
+        else:
+            validation.errorTitle = "Not an allowed value"
+            validation.error = "Pick one of the values offered by the dropdown."
+            validation.promptTitle = _COLUMN_BY_FIELD[field].header
+            validation.prompt = "Choose a value from the dropdown."
         sheet.add_data_validation(validation)
         validation.add(f"{letter}2:{letter}{TEMPLATE_ROWS}")
 
@@ -518,8 +632,12 @@ def _header_index(header) -> dict[str, int]:
     """
     aliases: dict[str, str] = {}
     for column in COLUMNS:
-        for name in (column.header, column.field, *column.aliases):
-            aliases[_normalize(name)] = column.field
+        # The English heading, the Uzbek one, the field name and the aliases are
+        # all accepted, so a sheet from either template lands.
+        names = (column.header, HEADERS_UZ.get(column.field, ""), column.field, *column.aliases)
+        for name in names:
+            if name:
+                aliases[_normalize(name)] = column.field
 
     index: dict[str, int] = {}
     for position, cell in enumerate(header):
@@ -579,7 +697,11 @@ def _choice(field: str, raw) -> str:
     choice = CHOICES[field]
     text = str(raw).strip().lower()
     for value, label in choice.choices:
-        if text in {value.lower(), str(label).lower()}:
+        candidates = {value.lower(), str(label).lower()}
+        localized = CHOICE_LABELS_UZ.get(field, {}).get(value)
+        if localized:
+            candidates.add(localized.lower())
+        if text in candidates:
             return value
     allowed = ", ".join(value for value, _ in choice.choices)
     raise SpreadsheetError(f"'{raw}' is not one of: {allowed}.")
