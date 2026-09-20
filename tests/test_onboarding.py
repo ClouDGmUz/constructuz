@@ -29,8 +29,7 @@ def refused_session(
         status=PhoneLoginSession.Status.FAILED,
         failure_reason=reason,
         telegram_id=555,
-        expires_at=timezone.now()
-        + (timedelta(seconds=-1) if expired else timedelta(seconds=600)),
+        expires_at=timezone.now() + (timedelta(seconds=-1) if expired else timedelta(seconds=600)),
     )
 
 

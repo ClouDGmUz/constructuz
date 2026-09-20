@@ -12,175 +12,437 @@ class Migration(migrations.Migration):
     initial = True
 
     dependencies = [
-        ('teams', '0001_initial'),
+        ("teams", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Invoice',
+            name="Invoice",
             fields=[
-                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('number', models.CharField(max_length=32, unique=True, verbose_name='number')),
-                ('kind', models.CharField(choices=[('subscription', 'New subscription'), ('renewal', 'Renewal'), ('seats', 'Additional seats'), ('manual', 'Manual charge')], max_length=14)),
-                ('status', models.CharField(choices=[('open', 'Awaiting payment'), ('paid', 'Paid'), ('void', 'Void'), ('uncollectible', 'Uncollectible')], db_index=True, default='open', max_length=14)),
-                ('currency', models.CharField(default='UZS', max_length=3)),
-                ('total', models.BigIntegerField(default=0, validators=[django.core.validators.MinValueValidator(0)])),
-                ('seats_delta', models.IntegerField(default=0, help_text='Seats added to the quota when this is paid.')),
-                ('period_months', models.PositiveIntegerField(default=0, help_text='Months of access granted on payment. 0 leaves the period alone.')),
-                ('grants_lifetime', models.BooleanField(default=False, help_text='Payment removes the expiry date entirely.')),
-                ('due_at', models.DateTimeField(blank=True, null=True)),
-                ('paid_at', models.DateTimeField(blank=True, null=True)),
-                ('voided_at', models.DateTimeField(blank=True, null=True)),
-                ('applied_at', models.DateTimeField(blank=True, null=True)),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='invoices_created', to=settings.AUTH_USER_MODEL)),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                ("number", models.CharField(max_length=32, unique=True, verbose_name="number")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[
+                            ("subscription", "New subscription"),
+                            ("renewal", "Renewal"),
+                            ("seats", "Additional seats"),
+                            ("manual", "Manual charge"),
+                        ],
+                        max_length=14,
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("open", "Awaiting payment"),
+                            ("paid", "Paid"),
+                            ("void", "Void"),
+                            ("uncollectible", "Uncollectible"),
+                        ],
+                        db_index=True,
+                        default="open",
+                        max_length=14,
+                    ),
+                ),
+                ("currency", models.CharField(default="UZS", max_length=3)),
+                (
+                    "total",
+                    models.BigIntegerField(
+                        default=0, validators=[django.core.validators.MinValueValidator(0)]
+                    ),
+                ),
+                (
+                    "seats_delta",
+                    models.IntegerField(
+                        default=0, help_text="Seats added to the quota when this is paid."
+                    ),
+                ),
+                (
+                    "period_months",
+                    models.PositiveIntegerField(
+                        default=0,
+                        help_text="Months of access granted on payment. 0 leaves the period alone.",
+                    ),
+                ),
+                (
+                    "grants_lifetime",
+                    models.BooleanField(
+                        default=False, help_text="Payment removes the expiry date entirely."
+                    ),
+                ),
+                ("due_at", models.DateTimeField(blank=True, null=True)),
+                ("paid_at", models.DateTimeField(blank=True, null=True)),
+                ("voided_at", models.DateTimeField(blank=True, null=True)),
+                ("applied_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="invoices_created",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'invoice',
-                'verbose_name_plural': 'invoices',
-                'ordering': ['-created_at'],
+                "verbose_name": "invoice",
+                "verbose_name_plural": "invoices",
+                "ordering": ["-created_at"],
             },
         ),
         migrations.CreateModel(
-            name='InvoiceLine',
+            name="InvoiceLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('kind', models.CharField(choices=[('licence', 'Licence'), ('seat', 'Seat')], max_length=10)),
-                ('description', models.CharField(max_length=200)),
-                ('quantity', models.PositiveIntegerField(default=1)),
-                ('unit_amount', models.BigIntegerField(default=0)),
-                ('amount', models.BigIntegerField(default=0)),
-                ('invoice', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='lines', to='billing.invoice')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
+                ),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("licence", "Licence"), ("seat", "Seat")], max_length=10
+                    ),
+                ),
+                ("description", models.CharField(max_length=200)),
+                ("quantity", models.PositiveIntegerField(default=1)),
+                ("unit_amount", models.BigIntegerField(default=0)),
+                ("amount", models.BigIntegerField(default=0)),
+                (
+                    "invoice",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="lines",
+                        to="billing.invoice",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'invoice line',
-                'verbose_name_plural': 'invoice lines',
-                'ordering': ['kind', 'description'],
+                "verbose_name": "invoice line",
+                "verbose_name_plural": "invoice lines",
+                "ordering": ["kind", "description"],
             },
         ),
         migrations.CreateModel(
-            name='Payment',
+            name="Payment",
             fields=[
-                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('gateway', models.CharField(db_index=True, max_length=32)),
-                ('external_id', models.CharField(blank=True, max_length=128)),
-                ('amount', models.BigIntegerField(default=0)),
-                ('currency', models.CharField(default='UZS', max_length=3)),
-                ('status', models.CharField(choices=[('pending', 'Pending'), ('paid', 'Paid'), ('failed', 'Failed'), ('canceled', 'Canceled'), ('refunded', 'Refunded')], db_index=True, default='pending', max_length=10)),
-                ('paid_at', models.DateTimeField(blank=True, null=True)),
-                ('failure_reason', models.CharField(blank=True, max_length=255)),
-                ('payload', models.JSONField(blank=True, default=dict)),
-                ('invoice', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='payments', to='billing.invoice')),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                ("gateway", models.CharField(db_index=True, max_length=32)),
+                ("external_id", models.CharField(blank=True, max_length=128)),
+                ("amount", models.BigIntegerField(default=0)),
+                ("currency", models.CharField(default="UZS", max_length=3)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("pending", "Pending"),
+                            ("paid", "Paid"),
+                            ("failed", "Failed"),
+                            ("canceled", "Canceled"),
+                            ("refunded", "Refunded"),
+                        ],
+                        db_index=True,
+                        default="pending",
+                        max_length=10,
+                    ),
+                ),
+                ("paid_at", models.DateTimeField(blank=True, null=True)),
+                ("failure_reason", models.CharField(blank=True, max_length=255)),
+                ("payload", models.JSONField(blank=True, default=dict)),
+                (
+                    "invoice",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="payments",
+                        to="billing.invoice",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'payment',
-                'verbose_name_plural': 'payments',
-                'ordering': ['-created_at'],
+                "verbose_name": "payment",
+                "verbose_name_plural": "payments",
+                "ordering": ["-created_at"],
             },
         ),
         migrations.CreateModel(
-            name='Plan',
+            name="Plan",
             fields=[
-                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('code', models.SlugField(max_length=40, unique=True, verbose_name='code')),
-                ('name', models.CharField(max_length=120, verbose_name='name')),
-                ('description', models.TextField(blank=True, verbose_name='description')),
-                ('currency', models.CharField(default='UZS', max_length=3, verbose_name='currency')),
-                ('price', models.BigIntegerField(default=0, help_text='Minor units. Covers `included_seats` people.', validators=[django.core.validators.MinValueValidator(0)], verbose_name='licence price')),
-                ('seat_price', models.BigIntegerField(default=0, help_text='Minor units, per seat, per period.', validators=[django.core.validators.MinValueValidator(0)], verbose_name='price per extra seat')),
-                ('included_seats', models.PositiveIntegerField(default=1, help_text='Seats the licence price covers; the leader is one of them.', verbose_name='included seats')),
-                ('max_seats', models.PositiveIntegerField(blank=True, help_text='Blank means no ceiling.', null=True, verbose_name='maximum seats')),
-                ('period', models.CharField(choices=[('monthly', 'Monthly'), ('yearly', 'Yearly'), ('lifetime', 'Lifetime')], default='monthly', max_length=10)),
-                ('trial_days', models.PositiveIntegerField(default=0, verbose_name='trial days')),
-                ('is_active', models.BooleanField(default=True, verbose_name='active')),
-                ('is_default', models.BooleanField(default=False, help_text='Given to a team that has never subscribed.', verbose_name='default')),
-                ('sort_order', models.PositiveIntegerField(default=0)),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                ("code", models.SlugField(max_length=40, unique=True, verbose_name="code")),
+                ("name", models.CharField(max_length=120, verbose_name="name")),
+                ("description", models.TextField(blank=True, verbose_name="description")),
+                (
+                    "currency",
+                    models.CharField(default="UZS", max_length=3, verbose_name="currency"),
+                ),
+                (
+                    "price",
+                    models.BigIntegerField(
+                        default=0,
+                        help_text="Minor units. Covers `included_seats` people.",
+                        validators=[django.core.validators.MinValueValidator(0)],
+                        verbose_name="licence price",
+                    ),
+                ),
+                (
+                    "seat_price",
+                    models.BigIntegerField(
+                        default=0,
+                        help_text="Minor units, per seat, per period.",
+                        validators=[django.core.validators.MinValueValidator(0)],
+                        verbose_name="price per extra seat",
+                    ),
+                ),
+                (
+                    "included_seats",
+                    models.PositiveIntegerField(
+                        default=1,
+                        help_text="Seats the licence price covers; the leader is one of them.",
+                        verbose_name="included seats",
+                    ),
+                ),
+                (
+                    "max_seats",
+                    models.PositiveIntegerField(
+                        blank=True,
+                        help_text="Blank means no ceiling.",
+                        null=True,
+                        verbose_name="maximum seats",
+                    ),
+                ),
+                (
+                    "period",
+                    models.CharField(
+                        choices=[
+                            ("monthly", "Monthly"),
+                            ("yearly", "Yearly"),
+                            ("lifetime", "Lifetime"),
+                        ],
+                        default="monthly",
+                        max_length=10,
+                    ),
+                ),
+                ("trial_days", models.PositiveIntegerField(default=0, verbose_name="trial days")),
+                ("is_active", models.BooleanField(default=True, verbose_name="active")),
+                (
+                    "is_default",
+                    models.BooleanField(
+                        default=False,
+                        help_text="Given to a team that has never subscribed.",
+                        verbose_name="default",
+                    ),
+                ),
+                ("sort_order", models.PositiveIntegerField(default=0)),
             ],
             options={
-                'verbose_name': 'plan',
-                'verbose_name_plural': 'plans',
-                'ordering': ['sort_order', 'price'],
-                'constraints': [models.UniqueConstraint(condition=models.Q(('is_default', True)), fields=('is_default',), name='one_default_plan')],
+                "verbose_name": "plan",
+                "verbose_name_plural": "plans",
+                "ordering": ["sort_order", "price"],
+                "constraints": [
+                    models.UniqueConstraint(
+                        condition=models.Q(("is_default", True)),
+                        fields=("is_default",),
+                        name="one_default_plan",
+                    )
+                ],
             },
         ),
         migrations.AddField(
-            model_name='invoice',
-            name='plan',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='invoices', to='billing.plan'),
+            model_name="invoice",
+            name="plan",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="invoices",
+                to="billing.plan",
+            ),
         ),
         migrations.CreateModel(
-            name='Subscription',
+            name="Subscription",
             fields=[
-                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('status', models.CharField(choices=[('incomplete', 'Awaiting first payment'), ('trialing', 'Trialing'), ('active', 'Active'), ('past_due', 'Past due'), ('canceled', 'Canceled'), ('expired', 'Expired')], db_index=True, default='incomplete', max_length=12)),
-                ('seats', models.PositiveIntegerField(default=1, help_text='Seat quota, including the ones the licence covers.', verbose_name='paid seats')),
-                ('current_period_start', models.DateTimeField(blank=True, null=True)),
-                ('current_period_end', models.DateTimeField(blank=True, db_index=True, null=True)),
-                ('trial_end', models.DateTimeField(blank=True, null=True)),
-                ('cancel_at_period_end', models.BooleanField(default=False)),
-                ('canceled_at', models.DateTimeField(blank=True, null=True)),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='subscriptions_created', to=settings.AUTH_USER_MODEL)),
-                ('plan', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='subscriptions', to='billing.plan')),
-                ('team', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='subscription', to='teams.team')),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("incomplete", "Awaiting first payment"),
+                            ("trialing", "Trialing"),
+                            ("active", "Active"),
+                            ("past_due", "Past due"),
+                            ("canceled", "Canceled"),
+                            ("expired", "Expired"),
+                        ],
+                        db_index=True,
+                        default="incomplete",
+                        max_length=12,
+                    ),
+                ),
+                (
+                    "seats",
+                    models.PositiveIntegerField(
+                        default=1,
+                        help_text="Seat quota, including the ones the licence covers.",
+                        verbose_name="paid seats",
+                    ),
+                ),
+                ("current_period_start", models.DateTimeField(blank=True, null=True)),
+                ("current_period_end", models.DateTimeField(blank=True, db_index=True, null=True)),
+                ("trial_end", models.DateTimeField(blank=True, null=True)),
+                ("cancel_at_period_end", models.BooleanField(default=False)),
+                ("canceled_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="subscriptions_created",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "plan",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="subscriptions",
+                        to="billing.plan",
+                    ),
+                ),
+                (
+                    "team",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="subscription",
+                        to="teams.team",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'subscription',
-                'verbose_name_plural': 'subscriptions',
-                'ordering': ['-created_at'],
+                "verbose_name": "subscription",
+                "verbose_name_plural": "subscriptions",
+                "ordering": ["-created_at"],
             },
         ),
         migrations.AddField(
-            model_name='invoice',
-            name='subscription',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='invoices', to='billing.subscription'),
+            model_name="invoice",
+            name="subscription",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="invoices",
+                to="billing.subscription",
+            ),
         ),
         migrations.CreateModel(
-            name='WebhookEvent',
+            name="WebhookEvent",
             fields=[
-                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('gateway', models.CharField(db_index=True, max_length=32)),
-                ('event_id', models.CharField(max_length=128)),
-                ('event_type', models.CharField(blank=True, max_length=64)),
-                ('status', models.CharField(choices=[('received', 'Received'), ('processed', 'Processed'), ('ignored', 'Ignored'), ('failed', 'Failed')], db_index=True, default='received', max_length=10)),
-                ('payload', models.JSONField(blank=True, default=dict)),
-                ('error', models.TextField(blank=True)),
-                ('processed_at', models.DateTimeField(blank=True, null=True)),
-                ('payment', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='events', to='billing.payment')),
+                ("created_at", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                ("gateway", models.CharField(db_index=True, max_length=32)),
+                ("event_id", models.CharField(max_length=128)),
+                ("event_type", models.CharField(blank=True, max_length=64)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("received", "Received"),
+                            ("processed", "Processed"),
+                            ("ignored", "Ignored"),
+                            ("failed", "Failed"),
+                        ],
+                        db_index=True,
+                        default="received",
+                        max_length=10,
+                    ),
+                ),
+                ("payload", models.JSONField(blank=True, default=dict)),
+                ("error", models.TextField(blank=True)),
+                ("processed_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "payment",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="events",
+                        to="billing.payment",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'webhook event',
-                'verbose_name_plural': 'webhook events',
-                'ordering': ['-created_at'],
+                "verbose_name": "webhook event",
+                "verbose_name_plural": "webhook events",
+                "ordering": ["-created_at"],
             },
         ),
         migrations.AddIndex(
-            model_name='payment',
-            index=models.Index(fields=['invoice', 'status'], name='billing_pay_invoice_a67165_idx'),
+            model_name="payment",
+            index=models.Index(fields=["invoice", "status"], name="billing_pay_invoice_a67165_idx"),
         ),
         migrations.AddConstraint(
-            model_name='payment',
-            constraint=models.UniqueConstraint(condition=models.Q(('external_id', ''), _negated=True), fields=('gateway', 'external_id'), name='one_payment_per_gateway_ref'),
+            model_name="payment",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("external_id", ""), _negated=True),
+                fields=("gateway", "external_id"),
+                name="one_payment_per_gateway_ref",
+            ),
         ),
         migrations.AddIndex(
-            model_name='subscription',
-            index=models.Index(fields=['status', 'current_period_end'], name='billing_sub_status_684a21_idx'),
+            model_name="subscription",
+            index=models.Index(
+                fields=["status", "current_period_end"], name="billing_sub_status_684a21_idx"
+            ),
         ),
         migrations.AddIndex(
-            model_name='invoice',
-            index=models.Index(fields=['subscription', 'status'], name='billing_inv_subscri_4c8e1f_idx'),
+            model_name="invoice",
+            index=models.Index(
+                fields=["subscription", "status"], name="billing_inv_subscri_4c8e1f_idx"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='webhookevent',
-            constraint=models.UniqueConstraint(fields=('gateway', 'event_id'), name='one_event_per_gateway'),
+            model_name="webhookevent",
+            constraint=models.UniqueConstraint(
+                fields=("gateway", "event_id"), name="one_event_per_gateway"
+            ),
         ),
     ]

@@ -17,8 +17,17 @@ from .services import BillingError, mark_invoice_paid
 
 @admin.register(Plan)
 class PlanAdmin(admin.ModelAdmin):
-    list_display = ["name", "code", "price_display", "seat_price_display", "included_seats",
-                    "period", "trial_days", "is_active", "is_default"]
+    list_display = [
+        "name",
+        "code",
+        "price_display",
+        "seat_price_display",
+        "included_seats",
+        "period",
+        "trial_days",
+        "is_active",
+        "is_default",
+    ]
     list_filter = ["is_active", "is_default", "period", "currency"]
     search_fields = ["code", "name"]
     prepopulated_fields = {"code": ["name"]}
@@ -34,8 +43,15 @@ class PlanAdmin(admin.ModelAdmin):
 
 @admin.register(Subscription)
 class SubscriptionAdmin(admin.ModelAdmin):
-    list_display = ["team", "plan", "status", "seats", "seats_used", "current_period_end",
-                    "cancel_at_period_end"]
+    list_display = [
+        "team",
+        "plan",
+        "status",
+        "seats",
+        "seats_used",
+        "current_period_end",
+        "cancel_at_period_end",
+    ]
     list_filter = ["status", "plan", "cancel_at_period_end"]
     search_fields = ["team__name"]
     autocomplete_fields = ["team", "plan"]
@@ -65,8 +81,15 @@ class PaymentInline(admin.TabularInline):
     model = Payment
     extra = 0
     can_delete = False
-    readonly_fields = ["gateway", "external_id", "amount", "currency", "status", "paid_at",
-                       "failure_reason"]
+    readonly_fields = [
+        "gateway",
+        "external_id",
+        "amount",
+        "currency",
+        "status",
+        "paid_at",
+        "failure_reason",
+    ]
 
 
 @admin.register(Invoice)
@@ -78,9 +101,23 @@ class InvoiceAdmin(admin.ModelAdmin):
     actions = ["action_mark_paid"]
     # Everything that decides an entitlement. Changed through the service layer
     # or not at all.
-    readonly_fields = ["number", "subscription", "plan", "kind", "status", "currency", "total",
-                       "seats_delta", "period_months", "grants_lifetime", "paid_at", "voided_at",
-                       "applied_at", "created_at", "updated_at"]
+    readonly_fields = [
+        "number",
+        "subscription",
+        "plan",
+        "kind",
+        "status",
+        "currency",
+        "total",
+        "seats_delta",
+        "period_months",
+        "grants_lifetime",
+        "paid_at",
+        "voided_at",
+        "applied_at",
+        "created_at",
+        "updated_at",
+    ]
 
     @admin.display(description="team", ordering="subscription__team__name")
     def team_name(self, obj: Invoice) -> str:

@@ -80,9 +80,7 @@ class Membership(BaseModel):
         verbose_name_plural = _("memberships")
         ordering = ["role", "joined_at"]
         constraints = [
-            models.UniqueConstraint(
-                fields=["team", "user"], name="unique_member_per_team"
-            ),
+            models.UniqueConstraint(fields=["team", "user"], name="unique_member_per_team"),
             # Partial index: many members, but only ever one leader.
             models.UniqueConstraint(
                 fields=["team"],
@@ -162,6 +160,7 @@ class Invite(BaseModel):
     @property
     def is_pending(self) -> bool:
         return self.status == self.Status.PENDING
+
 
 # See the note in apps/billing/models.py: a module-level name so the generated
 # client enum for this choice set can be pinned.

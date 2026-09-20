@@ -204,9 +204,7 @@ def test_a_team_with_no_subscription_cannot_add_anyone(team, user):
 def test_a_paid_team_can_add_people_up_to_its_seat_count(paid_team, user):
     # Five seats: the leader plus four more.
     for n in range(4):
-        add_member_by_phone(
-            team=paid_team, phone=f"+99890111000{n}", role=Role.MEMBER, actor=user
-        )
+        add_member_by_phone(team=paid_team, phone=f"+99890111000{n}", role=Role.MEMBER, actor=user)
 
     with pytest.raises(PaymentRequired) as exc:
         add_member_by_phone(team=paid_team, phone="+998901119999", role=Role.MEMBER, actor=user)
@@ -228,9 +226,7 @@ def test_a_pending_invite_reserves_a_seat(team, small_plan, user):
 @ENFORCED
 def test_buying_seats_reopens_the_quota(paid_team, user):
     for n in range(4):
-        add_member_by_phone(
-            team=paid_team, phone=f"+99890222000{n}", role=Role.MEMBER, actor=user
-        )
+        add_member_by_phone(team=paid_team, phone=f"+99890222000{n}", role=Role.MEMBER, actor=user)
 
     invoice = purchase_seats(team=paid_team, additional=2, actor=user)
     mark_invoice_paid(invoice=invoice, gateway="manual", external_id="tx-more")
@@ -284,8 +280,13 @@ def test_the_wall_is_off_when_billing_is_not_enforced(team, user):
 
 def test_a_new_team_gets_the_default_plans_trial(db, user):
     Plan.objects.create(
-        code="trial", name="Trial", price=0, seat_price=0, included_seats=3,
-        trial_days=14, is_default=True,
+        code="trial",
+        name="Trial",
+        price=0,
+        seat_price=0,
+        included_seats=3,
+        trial_days=14,
+        is_default=True,
     )
     team = create_team(name="Trialists", created_by=user)
 
@@ -503,12 +504,13 @@ def test_a_member_cannot_see_or_spend_the_teams_money(api_client, paid_team, use
     Membership.objects.create(team=paid_team, user=member, role=Role.MEMBER)
     api_client.force_authenticate(user=member)
 
-    assert api_client.get(
-        reverse("billing:subscription", args=[paid_team.pk])
-    ).status_code == 403
-    assert api_client.post(
-        reverse("billing:seats", args=[paid_team.pk]), {"additional": 1}
-    ).status_code == 403
+    assert api_client.get(reverse("billing:subscription", args=[paid_team.pk])).status_code == 403
+    assert (
+        api_client.post(
+            reverse("billing:seats", args=[paid_team.pk]), {"additional": 1}
+        ).status_code
+        == 403
+    )
 
 
 def test_a_member_can_still_see_whether_the_team_is_paid_up(api_client, paid_team, db):
@@ -551,9 +553,12 @@ def test_adding_a_member_over_quota_answers_402_through_the_api(auth_client, pai
 def test_the_paywall_never_blocks_paying_it(auth_client, team, plan):
     """An unsubscribed team must still be able to reach the buy endpoint."""
     assert auth_client.get(reverse("billing:entitlement", args=[team.pk])).status_code == 200
-    assert auth_client.post(
-        reverse("billing:subscription", args=[team.pk]), {"plan": "team"}
-    ).status_code == 201
+    assert (
+        auth_client.post(
+            reverse("billing:subscription", args=[team.pk]), {"plan": "team"}
+        ).status_code
+        == 201
+    )
 
 
 def test_invoices_are_listed_for_the_leader(auth_client, team, plan, user):
@@ -581,9 +586,7 @@ def test_cancelling_keeps_the_period_that_was_paid_for(auth_client, paid_team):
 
 @ENFORCED
 def test_an_unsubscribed_team_cannot_be_edited(auth_client, team):
-    response = auth_client.patch(
-        reverse("teams:team-detail", args=[team.pk]), {"name": "Renamed"}
-    )
+    response = auth_client.patch(reverse("teams:team-detail", args=[team.pk]), {"name": "Renamed"})
 
     assert response.status_code == 402
     assert response.data["error"]["code"] == "subscription_required"
@@ -633,9 +636,7 @@ def test_revoking_an_invite_is_allowed_while_walled(auth_client, team, small_pla
     subscription.save()
 
     invite = team.invites.get()
-    response = auth_client.delete(
-        reverse("teams:invite-detail", args=[team.pk, invite.pk])
-    )
+    response = auth_client.delete(reverse("teams:invite-detail", args=[team.pk, invite.pk]))
     assert response.status_code == 204
 
 
@@ -653,7 +654,11 @@ def test_renewing_through_the_api_returns_an_invoice_and_a_checkout(auth_client,
 
 def test_a_lifetime_licence_cannot_be_renewed(auth_client, team, user):
     forever = Plan.objects.create(
-        code="forever", name="Forever", price=1, seat_price=0, included_seats=5,
+        code="forever",
+        name="Forever",
+        price=1,
+        seat_price=0,
+        included_seats=5,
         period=Plan.Period.LIFETIME,
     )
     invoice = subscribe(team=team, plan=forever, actor=user)
@@ -688,9 +693,7 @@ def test_resuming_a_subscription_that_is_not_stopping_is_refused(auth_client, pa
 def test_an_open_invoice_can_be_checked_out_again(auth_client, team, plan, user):
     invoice = subscribe(team=team, plan=plan, actor=user)
 
-    response = auth_client.post(
-        reverse("billing:invoice-checkout", args=[team.pk, invoice.pk])
-    )
+    response = auth_client.post(reverse("billing:invoice-checkout", args=[team.pk, invoice.pk]))
 
     assert response.status_code == 200
     assert response.data["amount"] == invoice.total
@@ -717,9 +720,7 @@ def test_buying_a_plan_that_is_not_on_sale_is_a_404(auth_client, team):
 
 
 def test_a_team_with_no_subscription_reads_as_204(auth_client, team):
-    assert auth_client.get(
-        reverse("billing:subscription", args=[team.pk])
-    ).status_code == 204
+    assert auth_client.get(reverse("billing:subscription", args=[team.pk])).status_code == 204
 
 
 def test_seats_cannot_be_bought_before_a_licence(auth_client, team):
@@ -729,9 +730,7 @@ def test_seats_cannot_be_bought_before_a_licence(auth_client, team):
 
 
 def test_a_plan_that_does_not_sell_seats_says_so(auth_client, team, user):
-    flat = Plan.objects.create(
-        code="flat", name="Flat", price=100, seat_price=0, included_seats=50
-    )
+    flat = Plan.objects.create(code="flat", name="Flat", price=100, seat_price=0, included_seats=50)
     invoice = subscribe(team=team, plan=flat, actor=user)
     mark_invoice_paid(invoice=invoice, gateway="manual", external_id="tx-flat")
 

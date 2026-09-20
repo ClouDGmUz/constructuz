@@ -53,9 +53,7 @@ def overview() -> dict:
     now = timezone.now()
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-    subscriptions = list(
-        Subscription.objects.select_related("plan", "team").all()
-    )
+    subscriptions = list(Subscription.objects.select_related("plan", "team").all())
 
     # Recurring revenue, and seats sold, per currency.
     recurring: dict[str, int] = defaultdict(int)
@@ -82,7 +80,9 @@ def overview() -> dict:
         ),
         "subscriptions": {
             "total": len(subscriptions),
-            "by_status": {status.value: by_status.get(status.value, 0) for status in Subscription.Status},
+            "by_status": {
+                status.value: by_status.get(status.value, 0) for status in Subscription.Status
+            },
         },
         "seats": {
             "sold": seats_sold,
@@ -134,14 +134,14 @@ def revenue_by_month(months: int = 12) -> list[dict]:
     here is at most one per invoice per year.
     """
     now = timezone.now()
-    start = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     for _ in range(months - 1):
         start = (start - timedelta(days=1)).replace(day=1)
 
     buckets: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    rows = Invoice.objects.filter(
-        status=Invoice.Status.PAID, paid_at__gte=start
-    ).values_list("paid_at", "currency", "total")
+    rows = Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__gte=start).values_list(
+        "paid_at", "currency", "total"
+    )
 
     for paid_at, currency, total in rows:
         buckets[paid_at.strftime("%Y-%m")][currency] += total

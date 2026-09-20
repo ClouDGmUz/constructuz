@@ -80,14 +80,22 @@ def auth_client(api_client, user) -> APIClient:
     return api_client
 
 
-def telegram_message(text: str = "", *, chat_id: int = TELEGRAM_ID, from_id: int | None = None,
-                     contact: dict | None = None) -> dict:
+def telegram_message(
+    text: str = "",
+    *,
+    chat_id: int = TELEGRAM_ID,
+    from_id: int | None = None,
+    contact: dict | None = None,
+) -> dict:
     """Build a minimal Telegram ``message`` update."""
     message: dict = {
         "message_id": 1,
         "chat": {"id": chat_id, "type": "private"},
-        "from": {"id": from_id if from_id is not None else chat_id, "first_name": "Test",
-                 "username": "tester"},
+        "from": {
+            "id": from_id if from_id is not None else chat_id,
+            "first_name": "Test",
+            "username": "tester",
+        },
     }
     if contact is not None:
         message["contact"] = contact

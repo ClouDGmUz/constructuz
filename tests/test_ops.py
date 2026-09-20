@@ -43,8 +43,12 @@ def ops_client(api_client, staff):
 @pytest.fixture
 def monthly_plan(db):
     return Plan.objects.create(
-        code="team", name="Team", currency="UZS",
-        price=29_000_000, seat_price=4_500_000, included_seats=5,
+        code="team",
+        name="Team",
+        currency="UZS",
+        price=29_000_000,
+        seat_price=4_500_000,
+        included_seats=5,
         period=Plan.Period.MONTHLY,
     )
 
@@ -52,8 +56,12 @@ def monthly_plan(db):
 @pytest.fixture
 def yearly_plan(db):
     return Plan.objects.create(
-        code="team-yearly", name="Team (yearly)", currency="UZS",
-        price=120_000_000, seat_price=0, included_seats=5,
+        code="team-yearly",
+        name="Team (yearly)",
+        currency="UZS",
+        price=120_000_000,
+        seat_price=0,
+        included_seats=5,
         period=Plan.Period.YEARLY,
     )
 
@@ -143,8 +151,12 @@ def test_a_yearly_licence_is_spread_across_the_year(ops_client, user, yearly_pla
 
 def test_a_lifetime_licence_contributes_no_recurring_revenue(ops_client, user):
     forever = Plan.objects.create(
-        code="forever", name="Forever", currency="UZS", price=50_000_000,
-        included_seats=5, period=Plan.Period.LIFETIME,
+        code="forever",
+        name="Forever",
+        currency="UZS",
+        price=50_000_000,
+        included_seats=5,
+        period=Plan.Period.LIFETIME,
     )
     _paid_team(user, forever)
 
@@ -178,9 +190,7 @@ def test_outstanding_is_what_has_been_invoiced_and_not_paid(ops_client, user, mo
     assert body["outstanding"][0]["amount"] == monthly_plan.seat_price * 2
 
 
-def test_idle_seats_are_what_the_customer_paid_for_and_is_not_using(
-    ops_client, user, monthly_plan
-):
+def test_idle_seats_are_what_the_customer_paid_for_and_is_not_using(ops_client, user, monthly_plan):
     team = _paid_team(user, monthly_plan, seats=8)
     add_member_by_phone(team=team, phone="+998911112233", role="member", actor=user)
 
@@ -198,9 +208,7 @@ def test_attention_lists_what_needs_chasing(ops_client, user, monthly_plan):
     Invoice.objects.filter(subscription=subscription).update(
         status=Invoice.Status.OPEN, due_at=timezone.now() - timedelta(days=2)
     )
-    WebhookEvent.objects.create(
-        gateway="manual", event_id="e1", status=WebhookEvent.Status.FAILED
-    )
+    WebhookEvent.objects.create(gateway="manual", event_id="e1", status=WebhookEvent.Status.FAILED)
 
     body = ops_client.get(reverse("ops:overview")).data["attention"]
     assert body["overdue_invoices"] == 1
@@ -240,9 +248,7 @@ def test_seats_used_counts_members_and_held_invites(ops_client, user, monthly_pl
     assert row["seats_idle"] == 3
 
 
-def test_the_list_carries_the_leader_so_an_operator_can_call_them(
-    ops_client, user, monthly_plan
-):
+def test_the_list_carries_the_leader_so_an_operator_can_call_them(ops_client, user, monthly_plan):
     _paid_team(user, monthly_plan)
     row = ops_client.get(reverse("ops:subscription-list")).data["results"][0]
     assert row["leader_phone"] == user.phone
@@ -396,15 +402,17 @@ def test_an_operator_can_schedule_a_cancellation_and_resume_it(ops_client, user,
     team = _paid_team(user, monthly_plan)
     subscription = Subscription.objects.get(team=team)
 
-    assert ops_client.post(
-        reverse("ops:subscription-cancel", args=[subscription.pk])
-    ).status_code == 200
+    assert (
+        ops_client.post(reverse("ops:subscription-cancel", args=[subscription.pk])).status_code
+        == 200
+    )
     subscription.refresh_from_db()
     assert subscription.cancel_at_period_end is True
 
-    assert ops_client.post(
-        reverse("ops:subscription-resume", args=[subscription.pk])
-    ).status_code == 200
+    assert (
+        ops_client.post(reverse("ops:subscription-resume", args=[subscription.pk])).status_code
+        == 200
+    )
     subscription.refresh_from_db()
     assert subscription.cancel_at_period_end is False
 
@@ -414,9 +422,7 @@ def test_a_normal_user_cannot_manage_a_licence(auth_client, user, monthly_plan):
     subscription = Subscription.objects.get(team=team)
 
     assert (
-        auth_client.post(
-            reverse("ops:subscription-cancel", args=[subscription.pk])
-        ).status_code
+        auth_client.post(reverse("ops:subscription-cancel", args=[subscription.pk])).status_code
         == 403
     )
 
@@ -513,9 +519,7 @@ def test_invoices_can_be_searched_by_number(ops_client, user, monthly_plan):
 
 
 def test_a_price_can_be_changed(ops_client, monthly_plan):
-    response = ops_client.patch(
-        reverse("ops:plan-detail", args=["team"]), {"price": 35_000_000}
-    )
+    response = ops_client.patch(reverse("ops:plan-detail", args=["team"]), {"price": 35_000_000})
 
     assert response.status_code == 200
     monthly_plan.refresh_from_db()
@@ -523,9 +527,7 @@ def test_a_price_can_be_changed(ops_client, monthly_plan):
     assert response.data["price_display"] == "350000.00 UZS"
 
 
-def test_changing_a_price_does_not_touch_an_existing_subscription(
-    ops_client, user, monthly_plan
-):
+def test_changing_a_price_does_not_touch_an_existing_subscription(ops_client, user, monthly_plan):
     """An invoice records what was bought. A new price applies from renewal."""
     team = _paid_team(user, monthly_plan)
     before = Invoice.objects.get(subscription__team=team).total
@@ -546,7 +548,9 @@ def test_the_fields_that_reinterpret_history_are_read_only(ops_client, monthly_p
 
     monthly_plan.refresh_from_db()
     assert (monthly_plan.code, monthly_plan.currency, monthly_plan.period) == (
-        "team", "UZS", "monthly",
+        "team",
+        "UZS",
+        "monthly",
     )
 
 
@@ -568,8 +572,11 @@ def test_a_normal_user_cannot_change_a_price(auth_client, monthly_plan):
 
 def test_failed_callbacks_are_visible_with_their_error(ops_client):
     WebhookEvent.objects.create(
-        gateway="manual", event_id="evt-1", event_type="payment.succeeded",
-        status=WebhookEvent.Status.FAILED, error="Signature mismatch.",
+        gateway="manual",
+        event_id="evt-1",
+        event_type="payment.succeeded",
+        status=WebhookEvent.Status.FAILED,
+        error="Signature mismatch.",
     )
 
     body = ops_client.get(reverse("ops:webhook-list"), {"status": "failed"}).data
@@ -657,9 +664,7 @@ def test_an_operator_can_switch_an_account_off_and_on(ops_client, user):
 def test_an_operator_cannot_deactivate_themselves(ops_client, staff):
     """Switching yourself off locks the door with the key inside, and on a
     one-operator deployment there is nobody left to undo it."""
-    response = ops_client.patch(
-        reverse("ops:user-detail", args=[staff.pk]), {"is_active": False}
-    )
+    response = ops_client.patch(reverse("ops:user-detail", args=[staff.pk]), {"is_active": False})
 
     assert response.status_code == 400
     assert response.data["error"]["code"] == "cannot_deactivate_self"
@@ -684,9 +689,7 @@ def test_phone_and_staff_are_not_editable_from_the_console(ops_client, user):
 
 
 def test_a_normal_user_cannot_edit_an_account(auth_client, user, staff):
-    response = auth_client.patch(
-        reverse("ops:user-detail", args=[user.pk]), {"first_name": "Nope"}
-    )
+    response = auth_client.patch(reverse("ops:user-detail", args=[user.pk]), {"first_name": "Nope"})
 
     assert response.status_code == 403
     user.refresh_from_db()
@@ -866,9 +869,7 @@ def test_approving_a_number_that_already_leads_is_refused(ops_client, user, mont
 def test_monthly_value_of_a_plan_with_extra_seats(user, monthly_plan):
     team = _paid_team(user, monthly_plan, seats=9)
     subscription = Subscription.objects.get(team=team)
-    assert metrics.monthly_value(subscription) == (
-        monthly_plan.price + monthly_plan.seat_price * 4
-    )
+    assert metrics.monthly_value(subscription) == (monthly_plan.price + monthly_plan.seat_price * 4)
 
 
 # --- a user's teams --------------------------------------------------------

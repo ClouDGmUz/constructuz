@@ -203,9 +203,7 @@ def test_telegram_confirmation_attaches_invites(team, leader, bot):
         nonce=PhoneLoginSession.new_nonce(),
     )
     handle_update(telegram_message(f"/start {session.nonce}", chat_id=777001))
-    handle_update(
-        telegram_message(contact=contact_payload(NEWCOMER_PHONE, 777001), chat_id=777001)
-    )
+    handle_update(telegram_message(contact=contact_payload(NEWCOMER_PHONE, 777001), chat_id=777001))
 
     newcomer = User.objects.get(phone=NEWCOMER_PHONE)
     assert Membership.objects.filter(team=team, user=newcomer).exists()
@@ -402,7 +400,9 @@ def test_invites_are_listed_and_revocable(api_client, team, leader):
     assert len(listed.data) == 1
 
     invite_id = listed.data[0]["id"]
-    assert client.delete(reverse("teams:invite-detail", args=[team.id, invite_id])).status_code == 204
+    assert (
+        client.delete(reverse("teams:invite-detail", args=[team.id, invite_id])).status_code == 204
+    )
     assert Invite.objects.get(pk=invite_id).status == Invite.Status.REVOKED
 
     assert client.get(reverse("teams:invite-list", args=[team.id])).data == []

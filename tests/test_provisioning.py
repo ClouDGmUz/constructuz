@@ -230,4 +230,6 @@ def test_provisioning_is_staff_only(api_client):
 
 
 def test_provisioning_requires_signing_in(api_client):
-    assert api_client.post(ACCOUNTS_URL, {"phone": STRANGER, "company_name": "X"}).status_code == 401
+    assert (
+        api_client.post(ACCOUNTS_URL, {"phone": STRANGER, "company_name": "X"}).status_code == 401
+    )

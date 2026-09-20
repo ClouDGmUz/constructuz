@@ -103,8 +103,9 @@ def test_forwarded_third_party_contact_is_rejected(api_client, bot):
 
     # Sender 999 forwards the contact card belonging to Telegram user 555000111.
     handle_update(
-        telegram_message(contact=contact_payload(PHONE, TELEGRAM_ID), chat_id=TELEGRAM_ID,
-                         from_id=999)
+        telegram_message(
+            contact=contact_payload(PHONE, TELEGRAM_ID), chat_id=TELEGRAM_ID, from_id=999
+        )
     )
 
     assert poll(api_client, session_id).data["status"] == "pending"
