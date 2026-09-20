@@ -410,8 +410,8 @@ def statement(
     """
     entries = (
         CashboxEntry.objects.for_cashbox(cashbox)
-        .select_related("created_by")
-        .order_by("occurred_on", "created_at")
+        # See the note in views.py: `reversal` is read on every row.
+        .select_related("created_by", "cashbox", "reversal").order_by("occurred_on", "created_at")
     )
 
     running = 0

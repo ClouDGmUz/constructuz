@@ -269,8 +269,11 @@ class CashboxEntryViewSet(TeamScopedViewSet):
             return CashboxEntry.objects.none()
         return (
             CashboxEntry.objects.for_cashbox(self.get_cashbox())
-            .select_related("created_by", "cashbox")
-            .order_by("-occurred_on", "-created_at")
+            # `reversal` is a reverse OneToOne `is_reversed` reads on every
+            # row; without the join the page costs one query per movement.
+            .select_related("created_by", "cashbox", "reversal").order_by(
+                "-occurred_on", "-created_at"
+            )
         )
 
     @extend_schema(
