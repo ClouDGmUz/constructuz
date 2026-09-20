@@ -32,11 +32,14 @@ from django.utils import timezone
 from apps.billing.money import Money
 
 from .models import (
+    CLIENT_PAYMENT_REASON_CODE,
     IN_KINDS,
+    OPENING_REASON_CODE,
     OUT_KINDS,
     Cashbox,
     CashboxEntry,
     CashboxEntryKind,
+    CashboxReason,
     Currency,
 )
 
@@ -173,14 +176,18 @@ def record_entry(
     kind: str,
     amount: int,
     occurred_on: date | None = None,
-    category: str = "",
+    reason: str = "",
     description: str = "",
     counterparty: str = "",
     reference: str = "",
     source_ledger_entry=None,
     actor=None,
 ) -> CashboxEntry:
-    """Any non-reversal movement, with ``amount`` always positive."""
+    """Any non-reversal movement, with ``amount`` always positive.
+
+    Money in or out must name a reason; the opening balance is posted under
+    the system's own, so a person never chooses one for it.
+    """
     if kind == CashboxEntryKind.REVERSAL:
         raise CashboxError("Use reverse_entry to reverse a row.", code="use_reverse")
     if kind not in IN_KINDS | OUT_KINDS:
@@ -201,7 +208,7 @@ def record_entry(
         kind=kind,
         amount=signed,
         occurred_on=occurred_on,
-        category=category,
+        reason=_reason_for(kind, reason),
         description=description,
         counterparty=counterparty,
         reference=reference,
@@ -272,7 +279,7 @@ def bank_client_payment(
         # The ledger holds a payment negative; the drawer holds it positive.
         amount=-ledger_entry.amount,
         occurred_on=occurred_on or ledger_entry.occurred_on,
-        category="client_payment",
+        reason=_resolve_reason(CLIENT_PAYMENT_REASON_CODE),
         description=description or f"Payment from {ledger_entry.client.name}",
         counterparty=ledger_entry.client.name,
         reference=reference or ledger_entry.reference,
@@ -301,7 +308,9 @@ def reverse_entry(
         kind=CashboxEntryKind.REVERSAL,
         amount=-locked.amount,
         occurred_on=occurred_on,
-        category=locked.category,
+        # The reason travels with the row, so the report cancels in the bucket
+        # the original landed in rather than in a bucket of its own.
+        reason=locked.reason,
         description=f"Reversal of {locked.get_kind_display().lower()}",
         counterparty=locked.counterparty,
         # The reversal releases the banked payment rather than claiming it:
@@ -319,8 +328,8 @@ def _append(
     cashbox: Cashbox,
     kind: str,
     amount: int,
+    reason: CashboxReason,
     occurred_on: date | None = None,
-    category: str = "",
     description: str = "",
     counterparty: str = "",
     reference: str = "",
@@ -335,7 +344,7 @@ def _append(
         kind=kind,
         amount=amount,
         occurred_on=occurred_on or timezone.localdate(),
-        category=category,
+        reason=reason,
         description=description,
         counterparty=counterparty,
         reference=reference,
@@ -434,7 +443,7 @@ def opening_balance(cashbox: Cashbox, since: date) -> Money:
     return Money(total, cashbox.currency)
 
 
-def category_totals(
+def reason_totals(
     team,
     *,
     currency: str,
@@ -442,12 +451,12 @@ def category_totals(
     until: date | None = None,
     cashbox: Cashbox | None = None,
 ) -> list[dict]:
-    """What the money went on, grouped, in one currency.
+    """What the money went on, grouped by reason, in one currency.
 
-    In and out are reported as separate rows for the same category rather than
-    netted: a category that took 10 000 000 in and paid 10 000 000 out is not
-    the same as one nothing happened in, and a single zero would say it was.
-    Reversals carry the category of the row they undo, so they land in the same
+    In and out are reported as separate figures for the same reason rather than
+    netted: a reason that took 10 000 000 in and paid 10 000 000 out is not the
+    same as one nothing happened in, and a single zero would say it was.
+    Reversals carry the reason of the row they undo, so they land in the same
     bucket and cancel there.
     """
     currency = _validated_currency(currency)
@@ -461,15 +470,21 @@ def category_totals(
         entries = entries.filter(occurred_on__lte=until)
 
     buckets: dict[str, dict] = {}
-    for row in entries.values("category").annotate(
+    for row in entries.values("reason__code", "reason__name").annotate(
         incoming=Sum("amount", filter=Q(amount__gt=0)),
         outgoing=Sum("amount", filter=Q(amount__lt=0)),
         movements=Count("id"),
     ):
-        category = row["category"] or "other"
+        code = row["reason__code"]
         bucket = buckets.setdefault(
-            category,
-            {"category": category, "incoming": 0, "outgoing": 0, "movements": 0},
+            code,
+            {
+                "reason": code,
+                "reason_name": row["reason__name"],
+                "incoming": 0,
+                "outgoing": 0,
+                "movements": 0,
+            },
         )
         bucket["incoming"] += row["incoming"] or 0
         # Stored negative; reported as the positive amount that left.
@@ -478,14 +493,15 @@ def category_totals(
 
     return [
         {
-            "category": bucket["category"],
+            "reason": bucket["reason"],
+            "reason_name": bucket["reason_name"],
             "currency": currency,
             "incoming": Money(bucket["incoming"], currency),
             "outgoing": Money(bucket["outgoing"], currency),
             "net": Money(bucket["incoming"] - bucket["outgoing"], currency),
             "movements": bucket["movements"],
         }
-        for bucket in sorted(buckets.values(), key=lambda item: item["category"])
+        for bucket in sorted(buckets.values(), key=lambda item: item["reason_name"])
     ]
 
 
@@ -519,6 +535,37 @@ def _validated_name(name: str) -> str:
     return cleaned
 
 
+def _reason_for(kind: str, code: str) -> CashboxReason:
+    """The reason to store on a movement.
+
+    An opening balance's reason is the system's to pick, not the caller's, so
+    the same row is written whether or not a reason was sent. Money in or out
+    must name one: an amount a report cannot place is the problem this module
+    exists to prevent.
+    """
+    if kind == CashboxEntryKind.OPENING:
+        return _system_reason(OPENING_REASON_CODE)
+    if not code:
+        raise CashboxError("Choose a reason for this movement.", code="reason_required")
+    return _resolve_reason(code)
+
+
+def _resolve_reason(code: str) -> CashboxReason:
+    try:
+        return CashboxReason.objects.get(code=code, is_active=True)
+    except CashboxReason.DoesNotExist:
+        raise CashboxError(f"Unknown reason '{code}'.", code="bad_reason") from None
+
+
+def _system_reason(code: str) -> CashboxReason:
+    try:
+        return CashboxReason.objects.get(code=code)
+    except CashboxReason.DoesNotExist:  # pragma: no cover - seeded by migration
+        raise CashboxError(
+            f"The '{code}' reason is missing. Run migrations.", code="bad_reason"
+        ) from None
+
+
 #: Re-exported for the views, which filter on them.
 CASHBOX_ENTRY_KINDS = [choice for choice, _label in CashboxEntryKind.choices]
 
@@ -528,10 +575,10 @@ __all__ = [
     "balance",
     "bank_client_payment",
     "cashbox_positions",
-    "category_totals",
     "close_cashbox",
     "create_cashbox",
     "opening_balance",
+    "reason_totals",
     "record_entry",
     "record_expense",
     "record_income",

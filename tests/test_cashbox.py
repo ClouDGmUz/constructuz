@@ -10,6 +10,7 @@ from datetime import date
 import pytest
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 from django.test import override_settings
 from django.urls import reverse
 
@@ -22,15 +23,16 @@ from apps.cashbox.models import (
     CashboxEntryKind,
     CashboxImmutable,
     CashboxKind,
+    CashboxReason,
 )
 from apps.cashbox.services import (
     CashboxError,
     balance,
     bank_client_payment,
     cashbox_positions,
-    category_totals,
     close_cashbox,
     create_cashbox,
+    reason_totals,
     record_expense,
     record_income,
     reopen_cashbox,
@@ -128,6 +130,12 @@ def plan(db) -> Plan:
     )
 
 
+@pytest.fixture
+def other_reason(db) -> CashboxReason:
+    """The seeded catch-all, for rows that only care about sign or shape."""
+    return CashboxReason.objects.get(code="other")
+
+
 def auth(api_client, user):
     api_client.force_authenticate(user=user)
     return api_client
@@ -162,48 +170,52 @@ def test_only_the_leader_touches_the_cashbox():
 # --- what the database refuses to store -------------------------------------
 
 
-def test_an_expense_that_raises_the_balance_is_not_storable(box):
+def test_an_expense_that_raises_the_balance_is_not_storable(box, other_reason):
     with pytest.raises(IntegrityError), transaction.atomic():
         CashboxEntry.objects.create(
             cashbox=box,
             kind=CashboxEntryKind.EXPENSE,
+            reason=other_reason,
             amount=UZS_800K,  # positive: not an expense
             occurred_on=date(2026, 3, 1),
         )
 
 
-def test_income_that_lowers_the_balance_is_not_storable(box):
+def test_income_that_lowers_the_balance_is_not_storable(box, other_reason):
     with pytest.raises(IntegrityError), transaction.atomic():
         CashboxEntry.objects.create(
             cashbox=box,
             kind=CashboxEntryKind.INCOME,
+            reason=other_reason,
             amount=-UZS_800K,
             occurred_on=date(2026, 3, 1),
         )
 
 
-def test_a_zero_movement_is_not_storable(box):
+def test_a_zero_movement_is_not_storable(box, other_reason):
     with pytest.raises(IntegrityError), transaction.atomic():
         CashboxEntry.objects.create(
             cashbox=box,
             kind=CashboxEntryKind.INCOME,
+            reason=other_reason,
             amount=0,
             occurred_on=date(2026, 3, 1),
         )
 
 
-def test_a_reversal_needs_something_to_reverse(box):
+def test_a_reversal_needs_something_to_reverse(box, other_reason):
     with pytest.raises(IntegrityError), transaction.atomic():
         CashboxEntry.objects.create(
             cashbox=box,
             kind=CashboxEntryKind.REVERSAL,
+            reason=other_reason,
             amount=-UZS_800K,
             occurred_on=date(2026, 3, 1),
         )
 
 
 def test_an_entry_cannot_be_rewritten(box):
-    entry = record_income(cashbox=box, amount=UZS_5M)
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="other")
     entry.amount = 1
     with pytest.raises(CashboxImmutable):
         entry.save()
@@ -225,8 +237,8 @@ def test_a_closed_box_gives_its_name_back(team, leader, box):
 
 
 def test_the_caller_never_types_a_minus(box):
-    income = record_income(cashbox=box, amount=UZS_5M)
-    expense = record_expense(cashbox=box, amount=UZS_800K, category="fuel")
+    income = record_income(cashbox=box, amount=UZS_5M, reason="other")
+    expense = record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
 
     assert income.amount == UZS_5M
     assert expense.amount == -UZS_800K
@@ -242,9 +254,57 @@ def test_a_negative_amount_is_refused_before_the_database_sees_it(box):
 
 
 def test_an_entry_takes_its_currency_from_its_box(usd_box):
-    entry = record_income(cashbox=usd_box, amount=USD_2K)
+    entry = record_income(cashbox=usd_box, amount=USD_2K, reason="other")
     assert entry.currency == "USD"
     assert "$" in entry.display_amount or "USD" in entry.display_amount
+
+
+# --- reasons ----------------------------------------------------------------
+
+
+def test_a_movement_without_a_reason_is_refused(box):
+    with pytest.raises(CashboxError) as exc:
+        record_expense(cashbox=box, amount=UZS_800K)
+    assert exc.value.code == "reason_required"
+
+
+def test_an_unknown_reason_is_refused(box):
+    with pytest.raises(CashboxError) as exc:
+        record_expense(cashbox=box, amount=UZS_800K, reason="rocket_fuel")
+    assert exc.value.code == "bad_reason"
+
+
+def test_an_opening_balance_takes_the_system_reason(box):
+    entry = set_opening_balance(cashbox=box, amount=UZS_5M)
+
+    assert entry.reason.code == "opening"
+    assert entry.reason.is_system is True
+
+
+def test_a_reason_history_uses_cannot_be_deleted(box):
+    entry = record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
+
+    with pytest.raises(ProtectedError), transaction.atomic():
+        entry.reason.delete()
+
+
+def test_the_reasons_catalogue_is_offered_through_the_api(api_client, team, leader, box):
+    url = reverse("cashbox:reasons", kwargs={"team_pk": team.pk})
+    rows = auth(api_client, leader).get(url).data
+    codes = {row["code"] for row in rows}
+
+    assert "fuel" in codes
+    # The opening balance is the code's to post, not a person's to pick.
+    assert "opening" not in codes
+
+
+def test_a_movement_without_a_reason_is_refused_through_the_api(api_client, team, leader, box):
+    response = auth(api_client, leader).post(
+        entries_url(team, box), {"kind": "expense", "amount": UZS_800K}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "reason_required"
 
 
 # --- opening balances -------------------------------------------------------
@@ -263,19 +323,19 @@ def test_an_opening_balance_is_the_first_row_or_nothing(box):
 
 
 def test_a_reversal_posts_the_opposite_and_keeps_both(box, leader):
-    entry = record_expense(cashbox=box, amount=UZS_800K, category="materials")
+    entry = record_expense(cashbox=box, amount=UZS_800K, reason="materials")
     reversal = reverse_entry(entry=entry, actor=leader, reason="Wrong box")
 
     assert reversal.amount == UZS_800K
     assert reversal.reverses_id == entry.pk
-    # The category travels with it, so the report cancels in the same bucket.
-    assert reversal.category == "materials"
+    # The reason travels with it, so the report cancels in the same bucket.
+    assert reversal.reason.code == "materials"
     assert balance(box) == Money(0, "UZS")
     assert CashboxEntry.objects.for_cashbox(box).count() == 2
 
 
 def test_an_entry_is_reversed_once(box, leader):
-    entry = record_income(cashbox=box, amount=UZS_5M)
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="other")
     reverse_entry(entry=entry, actor=leader)
 
     with pytest.raises(CashboxError) as exc:
@@ -284,7 +344,7 @@ def test_an_entry_is_reversed_once(box, leader):
 
 
 def test_a_reversal_cannot_itself_be_reversed(box, leader):
-    entry = record_income(cashbox=box, amount=UZS_5M)
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="other")
     reversal = reverse_entry(entry=entry, actor=leader)
 
     with pytest.raises(CashboxError) as exc:
@@ -296,7 +356,7 @@ def test_a_reversal_cannot_itself_be_reversed(box, leader):
 
 
 def test_a_box_holding_money_cannot_be_closed(box, leader):
-    record_income(cashbox=box, amount=UZS_5M)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
 
     with pytest.raises(CashboxError) as exc:
         close_cashbox(cashbox=box, actor=leader)
@@ -304,8 +364,8 @@ def test_a_box_holding_money_cannot_be_closed(box, leader):
 
 
 def test_an_emptied_box_closes_and_keeps_its_history(box, leader):
-    record_income(cashbox=box, amount=UZS_5M)
-    record_expense(cashbox=box, amount=UZS_5M, category="salary")
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_expense(cashbox=box, amount=UZS_5M, reason="salary")
 
     close_cashbox(cashbox=box, actor=leader)
     box.refresh_from_db()
@@ -318,7 +378,7 @@ def test_an_emptied_box_closes_and_keeps_its_history(box, leader):
 def test_a_closed_box_takes_no_new_rows(box, leader):
     close_cashbox(cashbox=box, actor=leader)
     with pytest.raises(CashboxError) as exc:
-        record_income(cashbox=box, amount=UZS_5M)
+        record_income(cashbox=box, amount=UZS_5M, reason="other")
     assert exc.value.code == "cashbox_closed"
 
 
@@ -328,7 +388,7 @@ def test_a_closed_box_can_be_reopened(box, leader):
     box.refresh_from_db()
 
     assert not box.is_closed
-    assert record_income(cashbox=box, amount=UZS_5M).pk is not None
+    assert record_income(cashbox=box, amount=UZS_5M, reason="other").pk is not None
 
 
 def test_the_currency_is_not_editable(box):
@@ -346,9 +406,9 @@ def test_the_currency_is_not_editable(box):
 
 
 def test_a_statement_carries_a_running_balance(box):
-    record_income(cashbox=box, amount=UZS_5M, occurred_on=date(2026, 3, 1))
-    record_expense(cashbox=box, amount=UZS_800K, occurred_on=date(2026, 3, 5))
-    record_income(cashbox=box, amount=UZS_800K, occurred_on=date(2026, 3, 9))
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 3, 1))
+    record_expense(cashbox=box, amount=UZS_800K, reason="other", occurred_on=date(2026, 3, 5))
+    record_income(cashbox=box, amount=UZS_800K, reason="other", occurred_on=date(2026, 3, 9))
 
     rows = statement(box)
     assert [row["balance"].amount for row in rows] == [
@@ -359,8 +419,8 @@ def test_a_statement_carries_a_running_balance(box):
 
 
 def test_a_page_starts_where_the_last_one_ended(box):
-    record_income(cashbox=box, amount=UZS_5M, occurred_on=date(2026, 2, 20))
-    record_expense(cashbox=box, amount=UZS_800K, occurred_on=date(2026, 3, 5))
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 2, 20))
+    record_expense(cashbox=box, amount=UZS_800K, reason="other", occurred_on=date(2026, 3, 5))
 
     rows = statement(box, since=date(2026, 3, 1))
     assert len(rows) == 1
@@ -369,8 +429,8 @@ def test_a_page_starts_where_the_last_one_ended(box):
 
 
 def test_currencies_are_reported_side_by_side_never_added(team, box, usd_box):
-    record_income(cashbox=box, amount=UZS_5M)
-    record_income(cashbox=usd_box, amount=USD_2K)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_income(cashbox=usd_box, amount=USD_2K, reason="other")
 
     holdings = team_balances(team)
     assert holdings["UZS"] == Money(UZS_5M, "UZS")
@@ -384,8 +444,8 @@ def test_every_quoted_currency_is_present_even_at_zero(team, box):
 
 
 def test_each_box_reports_its_own_position(team, box, bank_box):
-    record_income(cashbox=box, amount=UZS_5M)
-    record_income(cashbox=bank_box, amount=UZS_800K)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_income(cashbox=bank_box, amount=UZS_800K, reason="other")
 
     positions = {row["cashbox"].name: row for row in cashbox_positions(team)}
     assert positions["Main cash"]["balance"] == Money(UZS_5M, "UZS")
@@ -394,10 +454,10 @@ def test_each_box_reports_its_own_position(team, box, bank_box):
 
 
 def test_categories_report_in_and_out_separately(team, box):
-    record_income(cashbox=box, amount=UZS_5M, category="materials")
-    record_expense(cashbox=box, amount=UZS_5M, category="materials")
+    record_income(cashbox=box, amount=UZS_5M, reason="materials")
+    record_expense(cashbox=box, amount=UZS_5M, reason="materials")
 
-    row = next(r for r in category_totals(team, currency="UZS") if r["category"] == "materials")
+    row = next(r for r in reason_totals(team, currency="UZS") if r["reason"] == "materials")
     # Netting these to zero would say nothing happened. Something did.
     assert row["incoming"] == Money(UZS_5M, "UZS")
     assert row["outgoing"] == Money(UZS_5M, "UZS")
@@ -405,12 +465,12 @@ def test_categories_report_in_and_out_separately(team, box):
     assert row["movements"] == 2
 
 
-def test_a_category_report_is_per_currency(team, box, usd_box):
-    record_expense(cashbox=box, amount=UZS_800K, category="fuel")
-    record_expense(cashbox=usd_box, amount=USD_2K, category="fuel")
+def test_a_reason_report_is_per_currency(team, box, usd_box):
+    record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
+    record_expense(cashbox=usd_box, amount=USD_2K, reason="fuel")
 
-    uzs = next(r for r in category_totals(team, currency="UZS") if r["category"] == "fuel")
-    usd = next(r for r in category_totals(team, currency="USD") if r["category"] == "fuel")
+    uzs = next(r for r in reason_totals(team, currency="UZS") if r["reason"] == "fuel")
+    usd = next(r for r in reason_totals(team, currency="USD") if r["reason"] == "fuel")
     assert uzs["outgoing"] == Money(UZS_800K, "UZS")
     assert usd["outgoing"] == Money(USD_2K, "USD")
 
@@ -431,7 +491,7 @@ def test_a_payment_lowers_the_debt_and_raises_the_drawer(box, client_obj, leader
     # One event, two books, opposite signs.
     assert entry.amount == -UZS_5M
     assert banked.amount == UZS_5M
-    assert banked.category == "client_payment"
+    assert banked.reason.code == "client_payment"
     assert banked.counterparty == client_obj.name
     assert balance(box) == Money(UZS_5M, "UZS")
 
@@ -526,7 +586,7 @@ def test_the_leader_opens_a_box_and_moves_money(api_client, team, leader):
 
     posted = client.post(
         url,
-        {"kind": "expense", "amount": UZS_800K, "category": "fuel", "counterparty": "Lukoil"},
+        {"kind": "expense", "amount": UZS_800K, "reason": "fuel", "counterparty": "Lukoil"},
     )
     assert posted.status_code == 201
     assert posted.data["amount"] == -UZS_800K
@@ -537,7 +597,7 @@ def test_the_leader_opens_a_box_and_moves_money(api_client, team, leader):
 
 
 def test_the_cashbox_offers_no_edit_and_no_delete_of_a_row(api_client, team, leader, box):
-    entry = record_income(cashbox=box, amount=UZS_5M)
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="other")
     url = reverse(
         "cashbox:entry-detail",
         kwargs={"team_pk": team.pk, "cashbox_pk": box.pk, "pk": entry.pk},
@@ -550,7 +610,7 @@ def test_the_cashbox_offers_no_edit_and_no_delete_of_a_row(api_client, team, lea
 
 
 def test_reversing_through_the_api(api_client, team, leader, box):
-    entry = record_expense(cashbox=box, amount=UZS_800K, category="fuel")
+    entry = record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
     url = reverse(
         "cashbox:entry-reverse",
         kwargs={"team_pk": team.pk, "cashbox_pk": box.pk, "pk": entry.pk},
@@ -584,8 +644,8 @@ def test_banking_the_same_payment_twice_is_a_conflict(api_client, team, leader, 
 
 
 def test_the_summary_reports_every_currency_and_every_box(api_client, team, leader, box, usd_box):
-    record_income(cashbox=box, amount=UZS_5M)
-    record_income(cashbox=usd_box, amount=USD_2K)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_income(cashbox=usd_box, amount=USD_2K, reason="other")
 
     data = auth(api_client, leader).get(summary_url(team)).data
     holdings = {row["currency"]: row["balance"] for row in data["holdings"]}
@@ -595,8 +655,8 @@ def test_the_summary_reports_every_currency_and_every_box(api_client, team, lead
 
 
 def test_the_statement_endpoint_opens_on_the_previous_balance(api_client, team, leader, box):
-    record_income(cashbox=box, amount=UZS_5M, occurred_on=date(2026, 2, 20))
-    record_expense(cashbox=box, amount=UZS_800K, occurred_on=date(2026, 3, 5))
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 2, 20))
+    record_expense(cashbox=box, amount=UZS_800K, reason="other", occurred_on=date(2026, 3, 5))
 
     url = reverse("cashbox:cashbox-statement", kwargs={"team_pk": team.pk, "pk": box.pk})
     data = auth(api_client, leader).get(url, {"since": "2026-03-01"}).data
@@ -614,19 +674,19 @@ def test_a_malformed_date_is_a_400_not_a_500(api_client, team, leader, box):
     assert response.data["error"]["code"] == "bad_date"
 
 
-def test_the_category_report_through_the_api(api_client, team, leader, box):
-    record_expense(cashbox=box, amount=UZS_800K, category="salary")
-    url = reverse("cashbox:categories", kwargs={"team_pk": team.pk})
+def test_the_reason_report_through_the_api(api_client, team, leader, box):
+    record_expense(cashbox=box, amount=UZS_800K, reason="salary")
+    url = reverse("cashbox:report", kwargs={"team_pk": team.pk})
 
     rows = auth(api_client, leader).get(url, {"currency": "UZS"}).data
-    salary = next(row for row in rows if row["category"] == "salary")
+    salary = next(row for row in rows if row["reason"] == "salary")
 
     assert salary["outgoing"] == UZS_800K
     assert salary["incoming"] == 0
 
 
 def test_closing_a_box_that_still_holds_money_is_a_conflict(api_client, team, leader, box):
-    record_income(cashbox=box, amount=UZS_5M)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
     response = auth(api_client, leader).delete(box_url(team, box))
 
     assert response.status_code == 409
@@ -656,7 +716,7 @@ def test_reopening_through_the_api(api_client, team, leader, box):
 
 @ENFORCED
 def test_an_unpaid_team_still_reads_its_own_books(api_client, team, leader, box):
-    record_income(cashbox=box, amount=UZS_5M)
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
     client = auth(api_client, leader)
 
     assert client.get(boxes_url(team)).status_code == 200
@@ -677,7 +737,7 @@ def test_a_paid_team_posts_movements(api_client, team, leader, box, plan):
     mark_invoice_paid(invoice=invoice, gateway="manual", external_id="tx-cashbox")
 
     response = auth(api_client, leader).post(
-        entries_url(team, box), {"kind": "expense", "amount": UZS_800K, "category": "fuel"}
+        entries_url(team, box), {"kind": "expense", "amount": UZS_800K, "reason": "fuel"}
     )
     assert response.status_code == 201
 
@@ -690,7 +750,7 @@ def test_a_box_belongs_to_exactly_one_team(team, other_team, leader, outsider):
     theirs = create_cashbox(team=other_team, actor=outsider, name="Shared name")
 
     # The same name in two teams is fine; the rows never mix.
-    record_income(cashbox=ours, amount=UZS_5M)
+    record_income(cashbox=ours, amount=UZS_5M, reason="other")
     assert Cashbox.objects.for_team(team).count() == 1
     assert balance(theirs) == Money(0, "UZS")
 

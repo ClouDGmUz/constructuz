@@ -9,7 +9,7 @@ from django.urls import path
 from .views import (
     CashboxEntryViewSet,
     CashboxViewSet,
-    CashCategoryReportView,
+    CashReasonReportView,
     CashSummaryView,
 )
 
@@ -21,6 +21,7 @@ cashbox_detail = CashboxViewSet.as_view(
 )
 cashbox_reopen = CashboxViewSet.as_view({"post": "reopen"})
 cashbox_statement = CashboxViewSet.as_view({"get": "statement"})
+cashbox_reasons = CashboxViewSet.as_view({"get": "reasons"})
 
 entry_list = CashboxEntryViewSet.as_view({"get": "list", "post": "create"})
 entry_detail = CashboxEntryViewSet.as_view({"get": "retrieve"})
@@ -30,7 +31,8 @@ entry_bank_payment = CashboxEntryViewSet.as_view({"post": "bank_payment"})
 urlpatterns = [
     # The team-wide reads come first, so `summary/` is never read as a box id.
     path("summary/", CashSummaryView.as_view(), name="summary"),
-    path("categories/", CashCategoryReportView.as_view(), name="categories"),
+    path("reasons/", cashbox_reasons, name="reasons"),
+    path("report/", CashReasonReportView.as_view(), name="report"),
     path("", cashbox_list, name="cashbox-list"),
     path("<uuid:pk>/", cashbox_detail, name="cashbox-detail"),
     path("<uuid:pk>/reopen/", cashbox_reopen, name="cashbox-reopen"),

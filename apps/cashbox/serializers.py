@@ -23,7 +23,7 @@ from apps.billing.money import format_minor
 from apps.crm.models import Currency
 from apps.users.serializers import UserSerializer
 
-from .models import Cashbox, CashboxCategory, CashboxEntry, CashboxEntryKind, CashboxKind
+from .models import Cashbox, CashboxEntry, CashboxEntryKind, CashboxKind, CashboxReason
 
 
 class MinorUnitsField(serializers.IntegerField):
@@ -123,6 +123,8 @@ class CashboxEntrySerializer(serializers.ModelSerializer):
     currency = serializers.CharField(read_only=True)
     direction = serializers.CharField(read_only=True)
     is_reversed = serializers.BooleanField(read_only=True)
+    reason = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    reason_name = serializers.CharField(source="reason.name", read_only=True)
     created_by = UserSerializer(read_only=True)
 
     class Meta:
@@ -131,7 +133,8 @@ class CashboxEntrySerializer(serializers.ModelSerializer):
             "id",
             "cashbox",
             "kind",
-            "category",
+            "reason",
+            "reason_name",
             # Signed: positive means the team holds more — the opposite of the
             # client ledger's convention, for the reason given in models.py.
             "amount",
@@ -165,8 +168,15 @@ class CashboxEntryWriteSerializer(serializers.Serializer):
         default=CashboxEntryKind.EXPENSE,
     )
     amount = AmountField()
-    category = serializers.ChoiceField(
-        choices=CashboxCategory.choices, required=False, allow_blank=True
+    reason = serializers.SlugRelatedField(
+        slug_field="code",
+        queryset=CashboxReason.objects.pickable(),
+        required=False,
+        allow_null=True,
+        help_text=(
+            "What the money was for, by reason code. Required for income and "
+            "expense; an opening balance is posted under the system reason."
+        ),
     )
     occurred_on = serializers.DateField(
         required=False, help_text="The day the money moved. Defaults to today."
@@ -174,6 +184,15 @@ class CashboxEntryWriteSerializer(serializers.Serializer):
     description = serializers.CharField(max_length=255, required=False, allow_blank=True)
     counterparty = serializers.CharField(max_length=160, required=False, allow_blank=True)
     reference = serializers.CharField(max_length=64, required=False, allow_blank=True)
+
+
+class CashboxReasonSerializer(serializers.ModelSerializer):
+    """One entry in the shared reasons catalogue, as a form lists it."""
+
+    class Meta:
+        model = CashboxReason
+        fields = ["code", "name"]
+        read_only_fields = fields
 
 
 class BankPaymentSerializer(serializers.Serializer):
@@ -243,14 +262,15 @@ class CashboxStatementSerializer(serializers.Serializer):
     rows = CashboxStatementRowSerializer(many=True)
 
 
-class CategoryTotalSerializer(serializers.Serializer):
-    """What one category took in and paid out, reported side by side.
+class ReasonTotalSerializer(serializers.Serializer):
+    """What one reason took in and paid out, reported side by side.
 
-    Never netted into a single figure: a category that took 10 000 000 in and
+    Never netted into a single figure: a reason that took 10 000 000 in and
     paid 10 000 000 out is not the same as one nothing happened in.
     """
 
-    category = serializers.CharField()
+    reason = serializers.CharField()
+    reason_name = serializers.CharField()
     currency = serializers.CharField()
     incoming = MinorUnitsField()
     outgoing = MinorUnitsField()

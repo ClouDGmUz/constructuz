@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Cashbox, CashboxEntry
+from .models import Cashbox, CashboxEntry, CashboxReason
 
 
 class CashboxEntryInline(admin.TabularInline):
@@ -8,13 +8,30 @@ class CashboxEntryInline(admin.TabularInline):
 
     model = CashboxEntry
     extra = 0
-    fields = ["occurred_on", "kind", "category", "display_amount", "counterparty", "reference"]
+    fields = ["occurred_on", "kind", "reason", "display_amount", "counterparty", "reference"]
     readonly_fields = fields
     ordering = ["-occurred_on"]
     can_delete = False
 
     def has_add_permission(self, request, obj=None):
         return False
+
+
+@admin.register(CashboxReason)
+class CashboxReasonAdmin(admin.ModelAdmin):
+    """The shared catalogue a movement picks its reason from.
+
+    Edit a name freely — a report groups by the stable ``code``. A reason that
+    history already uses cannot be deleted (the entry's ``PROTECT`` refuses it);
+    deactivate it instead, which takes it out of the pickers and leaves the rows
+    that quote it intact.
+    """
+
+    list_display = ["code", "name", "is_active", "is_system", "sort_order"]
+    list_filter = ["is_active", "is_system"]
+    search_fields = ["code", "name"]
+    ordering = ["sort_order", "name"]
+    readonly_fields = ["created_at", "updated_at"]
 
 
 @admin.register(Cashbox)
@@ -41,14 +58,14 @@ class CashboxEntryAdmin(admin.ModelAdmin):
         "occurred_on",
         "cashbox",
         "kind",
-        "category",
+        "reason",
         "display_amount",
         "counterparty",
         "created_by",
     ]
-    list_filter = ["kind", "category", "cashbox__currency"]
+    list_filter = ["kind", "reason", "cashbox__currency"]
     search_fields = ["cashbox__name", "counterparty", "reference", "description"]
-    list_select_related = ["cashbox", "created_by"]
+    list_select_related = ["cashbox", "reason", "created_by"]
 
     def has_add_permission(self, request):
         return False

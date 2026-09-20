@@ -227,7 +227,6 @@ SPECTACULAR_SETTINGS = {
         "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
         "CashboxKindEnum": "apps.cashbox.models.CashboxKindChoices.choices",
         "CashboxEntryKindEnum": "apps.cashbox.models.CashboxEntryKindChoices.choices",
-        "CashboxCategoryEnum": "apps.cashbox.models.CashboxCategoryChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

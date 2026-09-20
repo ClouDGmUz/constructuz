@@ -18,6 +18,12 @@ The shape of the module:
     same reason there is none on a client: a stored balance is a balance that
     will one day disagree with the rows it claims to add up.
 
+``CashboxReason``
+    What a movement was for. A small, staff-managed catalogue every team
+    shares: a foreign key rather than a choices list, so one more reason is a
+    row and not a migration, and a report can be grouped by a code that means
+    the same thing on every team.
+
 **The sign convention is the opposite of the client ledger's, and that is not
 an accident.** Here, positive means *we are holding more*. There, positive
 means *the client owes more*. A customer paying 5 000 000 lowers their ledger
@@ -83,29 +89,59 @@ IN_KINDS = frozenset({CashboxEntryKind.INCOME, CashboxEntryKind.OPENING})
 OUT_KINDS = frozenset({CashboxEntryKind.EXPENSE})
 
 
-class CashboxCategory(models.TextChoices):
-    """What the money was for.
+#: Reasons the system posts on its own behalf. They are hidden from every
+#: picker and every team report keeps its own codes stable.
+OPENING_REASON_CODE = "opening"
+CLIENT_PAYMENT_REASON_CODE = "client_payment"
+OTHER_REASON_CODE = "other"
 
-    Flat choices rather than the tree a chart of accounts would be. A crew
-    wants "fuel" and "salary" on a report, not a hierarchy it has to maintain,
-    and a list every team shares is a list the operator console can report
-    across teams later. Adding one is a line here and a migration that touches
-    no data.
+
+class CashboxReasonQuerySet(models.QuerySet):
+    def active(self):
+        return self.filter(is_active=True)
+
+    def pickable(self):
+        """What a movement form offers: live, and not a system row."""
+        return self.active().filter(is_system=False)
+
+
+class CashboxReason(BaseModel):
+    """What a movement was for.
+
+    A row rather than a choices list, so adding a reason the day a crew starts
+    a new kind of job is an operator's action and not a deploy. Global on
+    purpose: the code is what reports group by, and a report is only worth
+    reading across teams if "fuel" means the same thing on all of them.
+
+    ``is_system`` rows (the opening balance) are posted by the code itself and
+    kept out of the pickers, so a person can never choose one by mistake.
+    ``PROTECT`` on the entry's side means a reason that history already uses
+    cannot be deleted — the same refusal to rewrite the past the rest of the
+    module is built on.
     """
 
-    CLIENT_PAYMENT = "client_payment", _("Client payment")
-    SALES = "sales", _("Other sales")
-    INVESTMENT = "investment", _("Owner contribution")
-    MATERIALS = "materials", _("Materials")
-    SUBCONTRACTOR = "subcontractor", _("Subcontractor")
-    SALARY = "salary", _("Salary")
-    FUEL = "fuel", _("Fuel and transport")
-    EQUIPMENT = "equipment", _("Equipment and tools")
-    RENT = "rent", _("Rent")
-    UTILITIES = "utilities", _("Utilities")
-    TAX = "tax", _("Tax and duties")
-    SUBSCRIPTION = "subscription", _("Software and subscriptions")
-    OTHER = "other", _("Other")
+    code = models.SlugField(_("code"), max_length=48, unique=True)
+    name = models.CharField(_("name"), max_length=120)
+    is_active = models.BooleanField(_("active"), default=True)
+    is_system = models.BooleanField(
+        _("system"),
+        default=False,
+        help_text="Posted by the system, hidden from pickers.",
+    )
+    sort_order = models.PositiveIntegerField(_("order"), default=100)
+
+    objects = CashboxReasonQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = _("cashbox reason")
+        verbose_name_plural = _("cashbox reasons")
+        ordering = ["sort_order", "name"]
+        indexes = [
+            models.Index(fields=["is_active", "sort_order"], name="cashbox_reason_active"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
 
 
 class CashboxQuerySet(models.QuerySet):
@@ -214,9 +250,10 @@ class CashboxEntry(BaseModel):
 
     cashbox = models.ForeignKey(Cashbox, related_name="entries", on_delete=models.CASCADE)
     kind = models.CharField(max_length=16, choices=CashboxEntryKind.choices)
-    category = models.CharField(
-        max_length=24, choices=CashboxCategory.choices, blank=True, db_index=True
-    )
+    #: What the money was for. Required: an amount with no reason is a figure a
+    #: report cannot place. PROTECT, so a reason history already uses cannot be
+    #: deleted out from under it.
+    reason = models.ForeignKey(CashboxReason, related_name="entries", on_delete=models.PROTECT)
 
     #: Signed minor units of the box's currency. Positive: the team holds more.
     amount = models.BigIntegerField(help_text="Signed minor units; positive means held.")
@@ -296,8 +333,8 @@ class CashboxEntry(BaseModel):
             # The balance query, covered: one box, summed.
             models.Index(fields=["cashbox", "occurred_on"], name="cashbox_balance"),
             models.Index(fields=["cashbox", "kind"], name="cashbox_entry_kind"),
-            # The category report, covered: one box, grouped, over a range.
-            models.Index(fields=["cashbox", "category", "occurred_on"], name="cashbox_category"),
+            # The reason report, covered: one box, grouped, over a range.
+            models.Index(fields=["cashbox", "reason", "occurred_on"], name="cashbox_reason"),
         ]
 
     def __str__(self) -> str:
@@ -348,4 +385,3 @@ class CashboxImmutable(Exception):
 # client enums for these choice sets can be pinned in ENUM_NAME_OVERRIDES.
 CashboxKindChoices = CashboxKind
 CashboxEntryKindChoices = CashboxEntryKind
-CashboxCategoryChoices = CashboxCategory

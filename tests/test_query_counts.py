@@ -171,8 +171,8 @@ def test_the_cashbox_list_does_not_query_per_box(api_client, team, leader):
         for _ in range(n):
             index = next(counter)
             box = create_cashbox(team=team, actor=leader, name=f"Kassa {index}")
-            record_income(cashbox=box, amount=UZS_1M)
-            record_expense(cashbox=box, amount=UZS_1M // 2, category="fuel")
+            record_income(cashbox=box, amount=UZS_1M, reason="other")
+            record_expense(cashbox=box, amount=UZS_1M // 2, reason="fuel")
 
     assert_flat(
         auth(api_client, leader),
@@ -186,7 +186,7 @@ def test_cashbox_entries_do_not_query_per_movement(api_client, team, leader):
 
     def seed(n):
         for _ in range(n):
-            record_expense(cashbox=box, amount=UZS_1M, category="materials")
+            record_expense(cashbox=box, amount=UZS_1M, reason="materials")
 
     assert_flat(
         auth(api_client, leader),
@@ -203,7 +203,7 @@ def test_the_cash_summary_does_not_query_per_box(api_client, team, leader):
         for _ in range(n):
             index = next(counter)
             box = create_cashbox(team=team, actor=leader, name=f"Kassa {index}")
-            record_income(cashbox=box, amount=UZS_1M)
+            record_income(cashbox=box, amount=UZS_1M, reason="other")
 
     assert_flat(
         auth(api_client, leader),

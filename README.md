@@ -488,8 +488,14 @@ in sign because they record two different facts about one event.
 - **Nothing is ever edited.** `CashboxEntry.save()` refuses the second write,
   there is no PUT, PATCH or DELETE on an entry, and the admin registers it
   read-only. The one correction is `POST .../reverse/`, which posts the
-  opposite and leaves both visible. A reversal carries the category of the row
+  opposite and leaves both visible. A reversal carries the reason of the row
   it undoes, so the report cancels in the same bucket.
+- **Every movement has a reason.** `CashboxReason` is a small, staff-managed
+  catalogue every team shares, so one more reason is a row rather than a deploy
+  and a report groups by a code that means the same thing across teams. Money in
+  or out cannot be stored without one; the opening float is posted under the
+  system's own `opening` reason, which no picker offers. A reason history uses
+  is `PROTECT`ed — deactivate it instead of deleting it.
 - **A payment reaches a box at most once.** `source_ledger_entry` is a
   OneToOne, so a retry and an impatient operator produce one row, not two.
 - **One event, both books, or neither.** Passing `cashbox=` to
@@ -525,7 +531,7 @@ POST .../cashboxes/<id>/entries/
 
 # 3. money out
 POST .../cashboxes/<id>/entries/
-{"kind": "expense", "amount": 80000000, "category": "fuel",
+{"kind": "expense", "amount": 80000000, "reason": "fuel",
  "counterparty": "Lukoil", "reference": "R-118"}
 
 # 4. money in from a client, either way round:
@@ -537,13 +543,14 @@ POST .../cashboxes/<id>/entries/bank-payment/
 
 # 5. where things stand
 GET .../cashboxes/summary/              # per currency, then per box
+GET .../cashboxes/reasons/              # the pickable reasons catalogue
 GET .../cashboxes/<id>/statement/?since=2026-03-01
-GET .../cashboxes/categories/?currency=UZS&since=2026-03-01
+GET .../cashboxes/report/?currency=UZS&since=2026-03-01
 ```
 
 A statement page opens on the balance of the day before `since`, so March
-starts where February ended rather than at zero. The category report gives
-`incoming` and `outgoing` side by side rather than netted: a category that took
+starts where February ended rather than at zero. The reason report gives
+`incoming` and `outgoing` side by side rather than netted: a reason that took
 10 000 000 in and paid 10 000 000 out is not the same as one nothing happened
 in, and a single zero would say it was.
 
@@ -927,7 +934,8 @@ python manage.py tg_poll
 | POST | `.../cashboxes/<id>/entries/<id>/reverse/` | cashbox | Correct a row by posting its opposite |
 | GET | `/api/v1/teams/<id>/cashboxes/<id>/statement/` | cashbox | One box, with a running balance |
 | GET | `/api/v1/teams/<id>/cashboxes/summary/` | cashbox | Holdings per currency, then per box |
-| GET | `/api/v1/teams/<id>/cashboxes/categories/` | cashbox | What the money went on, in one currency |
+| GET | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | The pickable reasons catalogue |
+| GET | `/api/v1/teams/<id>/cashboxes/report/` | cashbox | What the money went on, by reason, in one currency |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
