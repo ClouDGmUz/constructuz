@@ -17,6 +17,9 @@ urlpatterns = [
     # Nested under a team on purpose: a client has no meaning outside the team
     # that owns it, and the team id in the path is what every query scopes to.
     path("teams/<uuid:team_pk>/clients/", include("apps.crm.urls")),
+    # A team's reminder policy and log. Not client-scoped: settings are per team,
+    # and the log and manual send address a client or an instalment inside it.
+    path("teams/<uuid:team_pk>/reminders/", include("apps.crm.reminder_urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),

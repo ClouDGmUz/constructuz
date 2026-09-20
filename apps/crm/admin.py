@@ -7,6 +7,7 @@ from .models import (
     LedgerEntry,
     PaymentReminder,
     PaymentSchedule,
+    ReminderSettings,
     ScheduledPayment,
 )
 
@@ -91,6 +92,13 @@ class LedgerEntryAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(ReminderSettings)
+class ReminderSettingsAdmin(admin.ModelAdmin):
+    list_display = ["team", "is_enabled", "on_due", "updated_at"]
+    search_fields = ["team__name"]
+    autocomplete_fields = ["team"]
 
 
 @admin.register(PaymentReminder)
