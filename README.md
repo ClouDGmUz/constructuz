@@ -14,7 +14,7 @@ No SMS provider, no per-message cost — Telegram vouches for the number.
 | Docs | `drf-spectacular` (Swagger UI + ReDoc) |
 | Config | `django-environ`, `.env`, split settings per environment |
 | DB | SQLite by default, PostgreSQL via `DATABASE_URL` |
-| Tests | pytest + pytest-django, 46 tests |
+| Tests | pytest + pytest-django, 583 tests |
 | Lint | ruff + black |
 
 ## How somebody gets on the product
@@ -448,6 +448,105 @@ Instalment states are derived, never stored: `planned`, `due`, `overdue`,
 and is safe to run as often as you like — a night it does not run leaves the
 books correct, just short of the charges that were meant to be raised.
 
+## Team money: the cashbox
+
+Where the client ledger answers *what a customer owes us*, `apps/cashbox/`
+answers *what we are holding*. They are different questions and deliberately
+different tables — a client can owe 40 000 000 while the drawer is empty, and
+no single number can honestly say both.
+
+**A `Cashbox` is a place money sits.** The drawer in the site office, a bank
+account, a card. Named, owned by one team, and denominated in one currency.
+Several per team is the normal case.
+
+**A `CashboxEntry` is one movement.** Append-only, in minor units, and the only
+source of a balance — nothing caches a total, for the same reason nothing
+caches a client's.
+
+```
+Cashbox "Main cash" (UZS)          Cashbox "Bank" (UZS)
+  opening (+)  ← the float          income (+)
+  income  (+)  ← money in           expense (−)
+  expense (−)  ← money out          ───────────────
+  reversal(±)  ← corrections        balance = SUM(amount)
+  ────────────────────────
+  balance = SUM(amount)            team holdings = per currency, never summed across
+```
+
+**The sign convention is the opposite of the client ledger's, and that is not
+an accident.** Here positive means *we are holding more*; there positive means
+*the client owes more*. One customer paying 5 000 000 lowers their ledger
+balance and raises a cashbox balance by the same amount — two rows disagreeing
+in sign because they record two different facts about one event.
+
+### What is enforced
+
+- **The sign belongs to the kind, not the typist.** `cashbox_sign_matches_kind`
+  is a database check: income and an opening float are positive, an expense is
+  negative, and an expense that raises a balance is simply not storable.
+  Callers always pass a positive amount; the service decides the direction.
+- **Nothing is ever edited.** `CashboxEntry.save()` refuses the second write,
+  there is no PUT, PATCH or DELETE on an entry, and the admin registers it
+  read-only. The one correction is `POST .../reverse/`, which posts the
+  opposite and leaves both visible. A reversal carries the category of the row
+  it undoes, so the report cancels in the same bucket.
+- **A payment reaches a box at most once.** `source_ledger_entry` is a
+  OneToOne, so a retry and an impatient operator produce one row, not two.
+- **One event, both books, or neither.** Passing `cashbox=` to
+  `record_payment()` writes the ledger row and the cashbox row in one
+  transaction; a box that refuses — wrong team, wrong currency, closed — takes
+  the ledger row down with it. Reversing a banked payment reverses the cashbox
+  entry too: unwinding one and not the other is how a drawer comes to hold
+  money the ledger says was never received.
+- **A box holds one currency**, on the box and never copied onto the row, so an
+  entry cannot drift into a currency its box does not hold. Team holdings are
+  reported per currency and never added across, exactly as balances are.
+- **An opening balance is the first row or nothing.** A float typed in after
+  the fact would restate a history that was already correct.
+- **A box still holding money cannot be closed.** A non-zero balance nobody can
+  post against is money the books can never explain. Closing is archival — the
+  rows stay readable, the name is freed, and `POST .../reopen/` undoes it.
+- **Cash is leader-only.** `cashbox.view` and `cashbox.manage` are not in the
+  member's set, and for a sharper reason than the client ledger: this is the
+  company's own money, and a foreman who can post an expense can empty a box on
+  paper. A team that wants a bookkeeper who records but does not decide grants
+  `cashbox.view` and nothing else, one line in `apps/teams/roles.py`.
+
+### Opening a box and moving money
+
+```bash
+# 1. a place for the money
+POST /api/v1/teams/<team>/cashboxes/
+{"name": "Main cash", "kind": "cash", "currency": "UZS"}
+
+# 2. what was already in the drawer (first row only)
+POST .../cashboxes/<id>/entries/
+{"kind": "opening", "amount": 500000000, "occurred_on": "2026-01-01"}
+
+# 3. money out
+POST .../cashboxes/<id>/entries/
+{"kind": "expense", "amount": 80000000, "category": "fuel",
+ "counterparty": "Lukoil", "reference": "R-118"}
+
+# 4. money in from a client, either way round:
+#    a) in one call, when the cash is handed over as it is recorded
+#       record_payment(client=..., amount=..., currency="UZS", cashbox=box)
+#    b) or afterwards, when the bank statement finally shows it
+POST .../cashboxes/<id>/entries/bank-payment/
+{"ledger_entry_id": "<the crm payment row>"}
+
+# 5. where things stand
+GET .../cashboxes/summary/              # per currency, then per box
+GET .../cashboxes/<id>/statement/?since=2026-03-01
+GET .../cashboxes/categories/?currency=UZS&since=2026-03-01
+```
+
+A statement page opens on the balance of the day before `since`, so March
+starts where February ended rather than at zero. The category report gives
+`incoming` and `outgoing` side by side rather than netted: a category that took
+10 000 000 in and paid 10 000 000 out is not the same as one nothing happened
+in, and a single zero would say it was.
+
 ## Payment reminders
 
 `apps/crm/reminders.py` texts a client before and after an instalment falls
@@ -720,8 +819,9 @@ apps/
   billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
   crm/              # Client, contacts, notes; schedules + the money ledger
                     #   me_views.py: the dashboard's cross-team reads
+  cashbox/          # the team's own cash: boxes, movements in and out
   ops/              # the staff-only operator console
-tests/              # 470 tests
+tests/              # 583 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -819,6 +919,15 @@ python manage.py tg_poll
 | POST | `/api/v1/teams/<id>/clients/<id>/ledger/<id>/reverse/` | ledger | Correct a row by posting its opposite |
 | GET | `/api/v1/teams/<id>/clients/<id>/balance/` | ledger | Per currency: owed, paid, overdue, next due |
 | GET | `/api/v1/teams/<id>/clients/<id>/statement/` | ledger | One currency, with a running balance |
+| GET/POST | `/api/v1/teams/<id>/cashboxes/` | cashbox | The team's boxes · open one |
+| GET/PATCH/DELETE | `/api/v1/teams/<id>/cashboxes/<id>/` | cashbox | Read · rename · close (empty boxes only) |
+| POST | `/api/v1/teams/<id>/cashboxes/<id>/reopen/` | cashbox | Put a closed box back in use |
+| GET/POST | `/api/v1/teams/<id>/cashboxes/<id>/entries/` | cashbox | Every movement · record one in or out |
+| POST | `.../cashboxes/<id>/entries/bank-payment/` | cashbox | Put a client payment already on the ledger into the box |
+| POST | `.../cashboxes/<id>/entries/<id>/reverse/` | cashbox | Correct a row by posting its opposite |
+| GET | `/api/v1/teams/<id>/cashboxes/<id>/statement/` | cashbox | One box, with a running balance |
+| GET | `/api/v1/teams/<id>/cashboxes/summary/` | cashbox | Holdings per currency, then per box |
+| GET | `/api/v1/teams/<id>/cashboxes/categories/` | cashbox | What the money went on, in one currency |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |

@@ -367,6 +367,7 @@ def record_payment(
     description: str = "",
     installment: ScheduledPayment | None = None,
     actor=None,
+    cashbox=None,
 ) -> LedgerEntry:
     """Money received from a client.
 
@@ -376,6 +377,13 @@ def record_payment(
     Paying an instalment that has not been posted posts it first, in the same
     transaction. Otherwise an early payment would leave the balance in credit
     against a charge that exists only as a plan.
+
+    Naming a ``cashbox`` also puts the money in that box, in this same
+    transaction — the customer's debt falling and the drawer filling are two
+    halves of one event, and a crash between them would leave a payment nobody
+    is holding. It stays optional because the two are genuinely separable: a
+    bank transfer is on the ledger the day it lands and in the box only once
+    somebody has seen the statement.
     """
     amount = _validated_amount(amount)
     currency = _validated_currency(currency)
@@ -386,7 +394,7 @@ def record_payment(
             post_installment(installment=installment, actor=actor)
             installment.refresh_from_db()
 
-    return _append(
+    entry = _append(
         client=client,
         kind=LedgerEntryKind.PAYMENT,
         amount=-amount,
@@ -398,6 +406,21 @@ def record_payment(
         installment=installment,
         actor=actor,
     )
+
+    if cashbox is not None:
+        # Local import: the cashbox models point back at LedgerEntry, and this
+        # is the one place the dependency runs the other way.
+        from apps.cashbox.services import CashboxError, bank_client_payment
+
+        try:
+            bank_client_payment(cashbox=cashbox, ledger_entry=entry, actor=actor)
+        except CashboxError as exc:
+            # Refused by the box — wrong team, wrong currency, closed. The
+            # ledger row goes with it rather than standing alone: the caller
+            # asked for one event, not half of one.
+            raise CrmError(str(exc), code=exc.code) from exc
+
+    return entry
 
 
 @transaction.atomic
@@ -467,6 +490,10 @@ def reverse_entry(
     mistake, the correction, and who made it. Reversing the charge that a
     scheduled instalment produced also releases the instalment, which can then
     be corrected and posted again.
+
+    A payment that was banked is taken back out of its cashbox at the same
+    time. Unwinding one and not the other is how a drawer comes to hold money
+    the ledger says was never received.
     """
     locked = LedgerEntry.objects.select_for_update().get(pk=entry.pk)
     if locked.kind == LedgerEntryKind.REVERSAL:
@@ -495,6 +522,18 @@ def reverse_entry(
     if posting is not None:
         posting.posted_entry = None
         posting.save(update_fields=["posted_entry", "updated_at"])
+
+    banked = getattr(locked, "cashbox_entry", None)
+    if banked is not None and not banked.is_reversed:
+        # Local import, for the reason given in record_payment.
+        from apps.cashbox.services import reverse_entry as reverse_cashbox_entry
+
+        reverse_cashbox_entry(
+            entry=banked,
+            actor=actor,
+            reason=reason or "Client payment reversed",
+            occurred_on=occurred_on,
+        )
 
     return reversal
 

@@ -61,6 +61,9 @@ LOCAL_APPS = [
     # After both: a client belongs to a team, and writing one is behind the
     # paywall.
     "apps.crm",
+    # After crm: a cashbox quotes the same currencies a client is billed in,
+    # and a banked payment points at the client-ledger row it came from.
+    "apps.cashbox",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -222,6 +225,9 @@ SPECTACULAR_SETTINGS = {
         "ClientCurrencyEnum": "apps.crm.models.CurrencyChoices.choices",
         "LedgerEntryKindEnum": "apps.crm.models.LedgerEntryKindChoices.choices",
         "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
+        "CashboxKindEnum": "apps.cashbox.models.CashboxKindChoices.choices",
+        "CashboxEntryKindEnum": "apps.cashbox.models.CashboxEntryKindChoices.choices",
+        "CashboxCategoryEnum": "apps.cashbox.models.CashboxCategoryChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

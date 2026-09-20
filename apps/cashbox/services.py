@@ -1,0 +1,544 @@
+"""Cashbox operations: opening a box, moving money, reading the position.
+
+Everything that writes a row goes through here rather than through a
+serializer's ``save()``, for the same reasons the client ledger does: the sign
+convention has to be one rule rather than one per entry point, and a balance
+that is only ever ``SUM(amount)`` stays honest only while nothing else is
+allowed to write.
+
+Three rules hold the module together.
+
+**The sign belongs to the kind, not to whoever is typing.** Every public
+function takes ``amount`` as a positive number of minor units. An expense of
+800 000 and an income of 800 000 are both "800 000" to the person entering
+them; which way each moves the balance is this module's business.
+
+**A box holds one currency.** There is no exchange rate in this system, and
+inventing one would turn a balance into a guess. Every total is per box, or per
+currency across boxes, and never across currencies.
+
+**Corrections never rewrite a row.** :func:`reverse_entry` posts the opposite,
+so the history records both the mistake and the fix.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from django.db import transaction
+from django.db.models import Count, Q, Sum
+from django.utils import timezone
+
+from apps.billing.money import Money
+
+from .models import (
+    IN_KINDS,
+    OUT_KINDS,
+    Cashbox,
+    CashboxEntry,
+    CashboxEntryKind,
+    Currency,
+)
+
+
+class CashboxError(Exception):
+    """A cashbox operation was refused; ``code`` is machine-readable."""
+
+    def __init__(self, message: str, code: str = "cashbox_error"):
+        super().__init__(message)
+        self.code = code
+
+
+# --- boxes ------------------------------------------------------------------
+
+
+@transaction.atomic
+def create_cashbox(
+    *,
+    team,
+    actor,
+    name: str,
+    kind: str = "cash",
+    currency: str = Currency.UZS,
+    note: str = "",
+) -> Cashbox:
+    name = _validated_name(name)
+    currency = _validated_currency(currency)
+
+    if Cashbox.objects.for_team(team).open().filter(name__iexact=name).exists():
+        raise CashboxError(
+            f"This team already has a cashbox called '{name}'.", code="duplicate_name"
+        )
+
+    return Cashbox.objects.create(
+        team=team,
+        created_by=actor,
+        name=name,
+        kind=kind,
+        currency=currency,
+        note=note,
+    )
+
+
+@transaction.atomic
+def update_cashbox(*, cashbox: Cashbox, **fields) -> Cashbox:
+    """Rename a box, or change what kind of place it is.
+
+    The currency is not editable. Every row underneath was counted in it, and
+    re-denominating them by changing one field would silently restate the whole
+    history — 5 000 000 so'm is not 5 000 000 dollars, and no migration of the
+    amounts can tell which one was meant.
+    """
+    if cashbox.is_closed:
+        raise CashboxError("That cashbox is closed.", code="cashbox_closed")
+
+    if fields.get("name") is not None:
+        name = _validated_name(fields["name"])
+        clash = (
+            Cashbox.objects.for_team(cashbox.team)
+            .open()
+            .filter(name__iexact=name)
+            .exclude(pk=cashbox.pk)
+        )
+        if clash.exists():
+            raise CashboxError(
+                f"This team already has a cashbox called '{name}'.", code="duplicate_name"
+            )
+        cashbox.name = name
+
+    for field in ("kind", "note"):
+        if fields.get(field) is not None:
+            setattr(cashbox, field, fields[field])
+
+    cashbox.save()
+    return cashbox
+
+
+@transaction.atomic
+def close_cashbox(*, cashbox: Cashbox, actor) -> Cashbox:
+    """Take a box out of use.
+
+    Its rows stay exactly where they are: they are money that moved, and
+    closing a drawer is not the same as saying the movements never happened.
+    A box still holding money is refused — a non-zero balance that nobody can
+    post against is money the books can never explain.
+    """
+    if cashbox.is_closed:
+        raise CashboxError("That cashbox is already closed.", code="already_closed")
+
+    held = balance(cashbox)
+    if held.amount != 0:
+        raise CashboxError(
+            f"That cashbox still holds {held}. Move it out before closing.",
+            code="cashbox_not_empty",
+        )
+
+    cashbox.closed_at = timezone.now()
+    cashbox.closed_by = actor
+    cashbox.save(update_fields=["closed_at", "closed_by", "updated_at"])
+    return cashbox
+
+
+@transaction.atomic
+def reopen_cashbox(*, cashbox: Cashbox) -> Cashbox:
+    """Put a closed box back in use, if its name is still free."""
+    if not cashbox.is_closed:
+        raise CashboxError("That cashbox is open.", code="already_open")
+
+    clash = (
+        Cashbox.objects.for_team(cashbox.team)
+        .open()
+        .filter(name__iexact=cashbox.name)
+        .exclude(pk=cashbox.pk)
+    )
+    if clash.exists():
+        raise CashboxError(
+            f"Another cashbox is called '{cashbox.name}' now. Rename that one first.",
+            code="duplicate_name",
+        )
+
+    cashbox.closed_at = None
+    cashbox.closed_by = None
+    cashbox.save(update_fields=["closed_at", "closed_by", "updated_at"])
+    return cashbox
+
+
+# --- movements --------------------------------------------------------------
+
+
+@transaction.atomic
+def record_entry(
+    *,
+    cashbox: Cashbox,
+    kind: str,
+    amount: int,
+    occurred_on: date | None = None,
+    category: str = "",
+    description: str = "",
+    counterparty: str = "",
+    reference: str = "",
+    source_ledger_entry=None,
+    actor=None,
+) -> CashboxEntry:
+    """Any non-reversal movement, with ``amount`` always positive."""
+    if kind == CashboxEntryKind.REVERSAL:
+        raise CashboxError("Use reverse_entry to reverse a row.", code="use_reverse")
+    if kind not in IN_KINDS | OUT_KINDS:
+        raise CashboxError(f"Unknown cashbox entry kind '{kind}'.", code="bad_kind")
+
+    _assert_open(cashbox)
+    amount = _validated_amount(amount)
+
+    if kind == CashboxEntryKind.OPENING and cashbox.entries.exists():
+        raise CashboxError(
+            "An opening balance is the first row in a cashbox, not a later one.",
+            code="cashbox_not_empty",
+        )
+
+    signed = amount if kind in IN_KINDS else -amount
+    return _append(
+        cashbox=cashbox,
+        kind=kind,
+        amount=signed,
+        occurred_on=occurred_on,
+        category=category,
+        description=description,
+        counterparty=counterparty,
+        reference=reference,
+        source_ledger_entry=source_ledger_entry,
+        actor=actor,
+    )
+
+
+def record_income(*, cashbox: Cashbox, amount: int, **fields) -> CashboxEntry:
+    """Money in. ``amount`` positive."""
+    return record_entry(cashbox=cashbox, kind=CashboxEntryKind.INCOME, amount=amount, **fields)
+
+
+def record_expense(*, cashbox: Cashbox, amount: int, **fields) -> CashboxEntry:
+    """Money out. ``amount`` positive — the kind supplies the minus."""
+    return record_entry(cashbox=cashbox, kind=CashboxEntryKind.EXPENSE, amount=amount, **fields)
+
+
+def set_opening_balance(*, cashbox: Cashbox, amount: int, **fields) -> CashboxEntry:
+    """What was already in the drawer when the team started using this screen."""
+    return record_entry(cashbox=cashbox, kind=CashboxEntryKind.OPENING, amount=amount, **fields)
+
+
+@transaction.atomic
+def bank_client_payment(
+    *,
+    cashbox: Cashbox,
+    ledger_entry,
+    actor=None,
+    occurred_on: date | None = None,
+    description: str = "",
+    reference: str = "",
+) -> CashboxEntry:
+    """Put a client's payment into a box.
+
+    Called by :func:`apps.crm.ledger.record_payment` when it is handed a
+    ``cashbox``, and available on its own for money that reached the drawer
+    after the ledger row was written.
+
+    The ledger stores a payment as a negative number — the client owes less.
+    Here the same event is positive — the team holds more. Flipping the sign is
+    this function's whole job, and it is the only place the two conventions
+    meet.
+    """
+    from apps.crm.models import LedgerEntryKind  # local: crm imports this module back
+
+    _assert_open(cashbox)
+
+    if ledger_entry.client.team_id != cashbox.team_id:
+        raise CashboxError("That payment belongs to another team.", code="wrong_team")
+    if ledger_entry.currency != cashbox.currency:
+        raise CashboxError(
+            f"That payment is in {ledger_entry.currency}, and this cashbox holds "
+            f"{cashbox.currency}.",
+            code="currency_mismatch",
+        )
+    if ledger_entry.kind != LedgerEntryKind.PAYMENT:
+        raise CashboxError(
+            "Only a payment can be banked. Post the movement directly instead.",
+            code="not_a_payment",
+        )
+    if CashboxEntry.objects.filter(source_ledger_entry=ledger_entry).exists():
+        raise CashboxError("That payment is already in a cashbox.", code="already_banked")
+
+    return _append(
+        cashbox=cashbox,
+        kind=CashboxEntryKind.INCOME,
+        # The ledger holds a payment negative; the drawer holds it positive.
+        amount=-ledger_entry.amount,
+        occurred_on=occurred_on or ledger_entry.occurred_on,
+        category="client_payment",
+        description=description or f"Payment from {ledger_entry.client.name}",
+        counterparty=ledger_entry.client.name,
+        reference=reference or ledger_entry.reference,
+        source_ledger_entry=ledger_entry,
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def reverse_entry(
+    *, entry: CashboxEntry, actor=None, reason: str = "", occurred_on: date | None = None
+) -> CashboxEntry:
+    """Undo a row by posting its opposite.
+
+    Nothing is edited and nothing is deleted, so the book shows the mistake,
+    the correction, and who made it.
+    """
+    locked = CashboxEntry.objects.select_for_update().get(pk=entry.pk)
+    if locked.kind == CashboxEntryKind.REVERSAL:
+        raise CashboxError("A reversal cannot itself be reversed.", code="already_reversal")
+    if CashboxEntry.objects.filter(reverses=locked).exists():
+        raise CashboxError("That entry has already been reversed.", code="already_reversed")
+
+    return _append(
+        cashbox=locked.cashbox,
+        kind=CashboxEntryKind.REVERSAL,
+        amount=-locked.amount,
+        occurred_on=occurred_on,
+        category=locked.category,
+        description=f"Reversal of {locked.get_kind_display().lower()}",
+        counterparty=locked.counterparty,
+        # The reversal releases the banked payment rather than claiming it:
+        # ``source_ledger_entry`` is a OneToOne, and two rows pointing at one
+        # payment is exactly what it exists to prevent.
+        source_ledger_entry=None,
+        actor=actor,
+        reverses=locked,
+        reversal_reason=reason,
+    )
+
+
+def _append(
+    *,
+    cashbox: Cashbox,
+    kind: str,
+    amount: int,
+    occurred_on: date | None = None,
+    category: str = "",
+    description: str = "",
+    counterparty: str = "",
+    reference: str = "",
+    source_ledger_entry=None,
+    actor=None,
+    reverses: CashboxEntry | None = None,
+    reversal_reason: str = "",
+) -> CashboxEntry:
+    """The one place a cashbox row is written."""
+    return CashboxEntry.objects.create(
+        cashbox=cashbox,
+        kind=kind,
+        amount=amount,
+        occurred_on=occurred_on or timezone.localdate(),
+        category=category,
+        description=description,
+        counterparty=counterparty,
+        reference=reference,
+        source_ledger_entry=source_ledger_entry,
+        reverses=reverses,
+        reversal_reason=reversal_reason,
+        created_by=actor,
+    )
+
+
+# --- reading it back --------------------------------------------------------
+
+
+def balance(cashbox: Cashbox) -> Money:
+    """What is in one box right now. ``SUM(amount)``, nothing cached."""
+    return Money(CashboxEntry.objects.for_cashbox(cashbox).balance(), cashbox.currency)
+
+
+def team_balances(team) -> dict[str, Money]:
+    """What the team is holding, per currency, across every box.
+
+    Every currency the deployment quotes is present, zero included, so a
+    dashboard renders the same shape whether or not a USD box exists. Boxes are
+    summed inside a currency and never across one.
+    """
+    totals = dict.fromkeys(Currency.values, 0)
+    rows = (
+        CashboxEntry.objects.for_team(team)
+        .values("cashbox__currency")
+        .annotate(total=Sum("amount"))
+    )
+    for row in rows:
+        currency = row["cashbox__currency"]
+        if currency in totals:  # a currency retired from the choices
+            totals[currency] = row["total"] or 0
+    return {currency: Money(total, currency) for currency, total in totals.items()}
+
+
+def cashbox_positions(team, *, include_closed: bool = False) -> list[dict]:
+    """Every box with what it holds, in one query.
+
+    The balance is annotated rather than looped, so a team with thirty boxes
+    costs the same as a team with one.
+    """
+    boxes = Cashbox.objects.for_team(team)
+    if not include_closed:
+        boxes = boxes.open()
+
+    rows = []
+    for box in boxes.annotate(total=Sum("entries__amount"), movements=Count("entries")):
+        rows.append(
+            {
+                "cashbox": box,
+                "balance": Money(box.total or 0, box.currency),
+                "movements": box.movements,
+            }
+        )
+    return rows
+
+
+def statement(
+    cashbox: Cashbox, *, since: date | None = None, until: date | None = None
+) -> list[dict]:
+    """Every movement in one box, oldest first, with a running balance.
+
+    The running total is computed here rather than stored, which is the whole
+    point: it can only ever agree with the rows above it.
+
+    ``since`` narrows what is shown, not what is counted — the opening figure
+    is the balance on the day before, so a month's page still starts where the
+    previous one ended.
+    """
+    entries = (
+        CashboxEntry.objects.for_cashbox(cashbox)
+        .select_related("created_by")
+        .order_by("occurred_on", "created_at")
+    )
+
+    running = 0
+    if since is not None:
+        running = CashboxEntry.objects.for_cashbox(cashbox).filter(occurred_on__lt=since).balance()
+        entries = entries.filter(occurred_on__gte=since)
+    if until is not None:
+        entries = entries.filter(occurred_on__lte=until)
+
+    rows = []
+    for entry in entries:
+        running += entry.amount
+        rows.append({"entry": entry, "balance": Money(running, cashbox.currency)})
+    return rows
+
+
+def opening_balance(cashbox: Cashbox, since: date) -> Money:
+    """What the box held at the close of the day before ``since``."""
+    total = CashboxEntry.objects.for_cashbox(cashbox).filter(occurred_on__lt=since).balance()
+    return Money(total, cashbox.currency)
+
+
+def category_totals(
+    team,
+    *,
+    currency: str,
+    since: date | None = None,
+    until: date | None = None,
+    cashbox: Cashbox | None = None,
+) -> list[dict]:
+    """What the money went on, grouped, in one currency.
+
+    In and out are reported as separate rows for the same category rather than
+    netted: a category that took 10 000 000 in and paid 10 000 000 out is not
+    the same as one nothing happened in, and a single zero would say it was.
+    Reversals carry the category of the row they undo, so they land in the same
+    bucket and cancel there.
+    """
+    currency = _validated_currency(currency)
+
+    entries = CashboxEntry.objects.for_team(team).in_currency(currency)
+    if cashbox is not None:
+        entries = entries.for_cashbox(cashbox)
+    if since is not None:
+        entries = entries.filter(occurred_on__gte=since)
+    if until is not None:
+        entries = entries.filter(occurred_on__lte=until)
+
+    buckets: dict[str, dict] = {}
+    for row in entries.values("category").annotate(
+        incoming=Sum("amount", filter=Q(amount__gt=0)),
+        outgoing=Sum("amount", filter=Q(amount__lt=0)),
+        movements=Count("id"),
+    ):
+        category = row["category"] or "other"
+        bucket = buckets.setdefault(
+            category,
+            {"category": category, "incoming": 0, "outgoing": 0, "movements": 0},
+        )
+        bucket["incoming"] += row["incoming"] or 0
+        # Stored negative; reported as the positive amount that left.
+        bucket["outgoing"] += -(row["outgoing"] or 0)
+        bucket["movements"] += row["movements"]
+
+    return [
+        {
+            "category": bucket["category"],
+            "currency": currency,
+            "incoming": Money(bucket["incoming"], currency),
+            "outgoing": Money(bucket["outgoing"], currency),
+            "net": Money(bucket["incoming"] - bucket["outgoing"], currency),
+            "movements": bucket["movements"],
+        }
+        for bucket in sorted(buckets.values(), key=lambda item: item["category"])
+    ]
+
+
+# --- helpers ----------------------------------------------------------------
+
+
+def _assert_open(cashbox: Cashbox) -> None:
+    if cashbox.is_closed:
+        raise CashboxError("That cashbox is closed.", code="cashbox_closed")
+
+
+def _validated_amount(amount) -> int:
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        raise CashboxError("Amounts are whole minor units.", code="bad_amount")
+    if amount <= 0:
+        raise CashboxError("Amounts are given as a positive number.", code="bad_amount")
+    return amount
+
+
+def _validated_currency(currency: str) -> str:
+    code = str(currency).upper()
+    if code not in Currency.values:
+        raise CashboxError(f"Unknown currency '{currency}'.", code="bad_currency")
+    return code
+
+
+def _validated_name(name: str) -> str:
+    cleaned = str(name or "").strip()
+    if not cleaned:
+        raise CashboxError("A cashbox needs a name.", code="bad_name")
+    return cleaned
+
+
+#: Re-exported for the views, which filter on them.
+CASHBOX_ENTRY_KINDS = [choice for choice, _label in CashboxEntryKind.choices]
+
+__all__ = [
+    "CASHBOX_ENTRY_KINDS",
+    "CashboxError",
+    "balance",
+    "bank_client_payment",
+    "cashbox_positions",
+    "category_totals",
+    "close_cashbox",
+    "create_cashbox",
+    "opening_balance",
+    "record_entry",
+    "record_expense",
+    "record_income",
+    "reopen_cashbox",
+    "reverse_entry",
+    "set_opening_balance",
+    "statement",
+    "team_balances",
+    "update_cashbox",
+]

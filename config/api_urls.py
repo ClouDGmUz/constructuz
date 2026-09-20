@@ -22,6 +22,9 @@ urlpatterns = [
     # A team's reminder policy and log. Not client-scoped: settings are per team,
     # and the log and manual send address a client or an instalment inside it.
     path("teams/<uuid:team_pk>/reminders/", include("apps.crm.reminder_urls")),
+    # The team's own money: what is in the drawer, the bank and the card. Not
+    # client-scoped — a box holds cash from every client and pays out to none.
+    path("teams/<uuid:team_pk>/cashboxes/", include("apps.cashbox.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),
