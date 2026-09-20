@@ -5,6 +5,7 @@ from .models import (
     ClientContact,
     ClientNote,
     LedgerEntry,
+    PaymentReminder,
     PaymentSchedule,
     ScheduledPayment,
 )
@@ -81,6 +82,25 @@ class LedgerEntryAdmin(admin.ModelAdmin):
     list_filter = ["kind", "currency", "method"]
     search_fields = ["client__name", "reference", "description"]
     list_select_related = ["client", "created_by"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PaymentReminder)
+class PaymentReminderAdmin(admin.ModelAdmin):
+    """The reminder log. Read-only — this is evidence, not configuration."""
+
+    list_display = ["created_at", "installment", "offset_days", "status", "template_code", "reason"]
+    list_filter = ["status", "template_code", "offset_days"]
+    search_fields = ["installment__schedule__client__name", "reason"]
+    list_select_related = ["installment", "installment__schedule__client"]
 
     def has_add_permission(self, request):
         return False

@@ -463,6 +463,60 @@ class ScheduledPayment(BaseModel):
         return self.cancelled_at is not None
 
 
+class PaymentReminder(BaseModel):
+    """One reminder decision for one instalment at one offset.
+
+    The row is the durable record of a trigger: it is created the day the offset
+    falls, and unique per ``(installment, offset_days)``, so running the command
+    again — or two workers at once — cannot send a second message. ``status``
+    says what happened; a ``skipped`` row is retried on a later run within the
+    same window (for example once a template or a provider is in place).
+
+    The message itself is a :class:`apps.sms.models.SmsMessage` in the outbox;
+    this table is the reason it exists, not a copy of it.
+    """
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", _("Queued")
+        SKIPPED = "skipped", _("Skipped")
+        FAILED = "failed", _("Failed")
+
+    installment = models.ForeignKey(
+        ScheduledPayment, related_name="reminders", on_delete=models.CASCADE
+    )
+    #: Days from the due date: negative before, 0 on the day, positive after.
+    offset_days = models.IntegerField(_("offset"), db_index=True)
+    #: Snapshot, so the row still reads correctly if the instalment moves.
+    due_on = models.DateField(_("due on"), db_index=True)
+    template_code = models.CharField(_("template"), max_length=60, blank=True)
+
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.QUEUED, db_index=True
+    )
+    reason = models.CharField(_("reason"), max_length=255, blank=True)
+    sms_message = models.ForeignKey(
+        "sms.SmsMessage",
+        related_name="payment_reminders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+
+    class Meta:
+        verbose_name = _("payment reminder")
+        verbose_name_plural = _("payment reminders")
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["installment", "offset_days"], name="one_reminder_per_installment_offset"
+            ),
+        ]
+        indexes = [models.Index(fields=["status", "due_on"], name="crm_reminder_status_due")]
+
+    def __str__(self) -> str:
+        return f"{self.installment_id} @ {self.offset_days:+d} [{self.status}]"
+
+
 class LedgerEntryKind(models.TextChoices):
     """What a row is, and therefore which way it moves the balance.
 
@@ -642,3 +696,4 @@ NoteKindChoices = NoteKind
 CurrencyChoices = Currency
 LedgerEntryKindChoices = LedgerEntryKind
 PaymentMethodChoices = PaymentMethod
+PaymentReminderStatus = PaymentReminder.Status
