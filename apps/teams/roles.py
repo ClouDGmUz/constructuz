@@ -59,6 +59,10 @@ LEDGER_MANAGE = "ledger.manage"
 BILLING_VIEW = "billing.view"
 BILLING_MANAGE = "billing.manage"
 
+# Messaging: connecting an SMS account means holding its credentials and
+# spending its balance, so it is the leader's decision, like billing.
+SMS_MANAGE = "sms.manage"
+
 ALL_CAPABILITIES = frozenset(
     {
         TEAM_VIEW,
@@ -80,6 +84,7 @@ ALL_CAPABILITIES = frozenset(
         LEDGER_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
+        SMS_MANAGE,
     }
 )
 

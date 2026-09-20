@@ -52,6 +52,9 @@ LOCAL_APPS = [
     # session, so it comes after users.
     "apps.onboarding",
     "apps.telegram",
+    # Outbound SMS. Standalone: it refers to users only by the string in a FK,
+    # so it can sit anywhere in this list.
+    "apps.sms",
     "apps.teams",
     # After teams: billing hangs off a team and listens for new ones.
     "apps.billing",
@@ -219,6 +222,8 @@ SPECTACULAR_SETTINGS = {
         "ClientCurrencyEnum": "apps.crm.models.CurrencyChoices.choices",
         "LedgerEntryKindEnum": "apps.crm.models.LedgerEntryKindChoices.choices",
         "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
+        "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
+        "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
     },
 }
 
@@ -311,3 +316,43 @@ BILLING_MANUAL_INSTRUCTIONS = env(
         "reference. Access opens once the payment is confirmed."
     ),
 )
+
+# --- SMS -------------------------------------------------------------------
+
+# Provider registry: code -> class. The code is also the URL segment of that
+# gateway's delivery callback, /api/v1/sms/callbacks/<code>/, so adding one is a
+# class plus a line here - no new route, no migration.
+SMS_PROVIDERS = {
+    "console": "apps.sms.providers.console.ConsoleProvider",
+    "eskiz": "apps.sms.providers.eskiz.EskizProvider",
+}
+# "console" logs instead of sending. Development and tests default to it, so the
+# whole pipeline runs without a credential or a per-message cost.
+SMS_DEFAULT_PROVIDER = env("SMS_DEFAULT_PROVIDER", default="console")
+
+# The worker drains up to this many messages per pass.
+SMS_BATCH_SIZE = env.int("SMS_BATCH_SIZE", 12)  # Eskiz caps a batch call at 12
+SMS_MAX_ATTEMPTS = env.int("SMS_MAX_ATTEMPTS", 5)
+SMS_RETRY_BASE_SECONDS = env.int("SMS_RETRY_BASE_SECONDS", 60)
+SMS_RETRY_MAX_SECONDS = env.int("SMS_RETRY_MAX_SECONDS", 3600)
+SMS_HTTP_TIMEOUT = env.float("SMS_HTTP_TIMEOUT", 10.0)
+
+# Passed to the gateway so it can report delivery back. Empty means no reports.
+SMS_CALLBACK_URL = env("SMS_CALLBACK_URL", default="")
+# When set, the callback route requires it as ?secret= or X-Sms-Secret.
+SMS_CALLBACK_SECRET = env("SMS_CALLBACK_SECRET", default="")
+
+# Encrypts per-team provider credentials at rest. Falls back to SECRET_KEY when
+# unset. Rotating it makes stored credentials unreadable and they must be
+# re-entered, so set it explicitly if SECRET_KEY is ever rotated on its own.
+SMS_SECRET_KEY = env("SMS_SECRET_KEY", default="")
+
+# Eskiz.uz credentials. Left empty, the provider refuses to send rather than
+# failing halfway through a batch.
+SMS_ESKIZ_BASE_URL = env("SMS_ESKIZ_BASE_URL", default="https://notify.eskiz.uz/api").rstrip("/")
+SMS_ESKIZ_EMAIL = env("SMS_ESKIZ_EMAIL", default="")
+SMS_ESKIZ_PASSWORD = env("SMS_ESKIZ_PASSWORD", default="")
+SMS_ESKIZ_FROM = env("SMS_ESKIZ_FROM", default="")
+# Eskiz documents no token lifetime, so this is a conservative cache window and
+# a 401 always forces a fresh login regardless.
+SMS_ESKIZ_TOKEN_TTL = env.int("SMS_ESKIZ_TOKEN_TTL", 60 * 60 * 24 * 29)

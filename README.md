@@ -445,6 +445,139 @@ Instalment states are derived, never stored: `planned`, `due`, `overdue`,
 and is safe to run as often as you like — a night it does not run leaves the
 books correct, just short of the charges that were meant to be raised.
 
+## SMS
+
+`apps/sms` sends outbound text messages. It is **not** the login path — sign-in
+still goes through Telegram, so there is still no per-login cost — it is a
+general way to reach a phone number with a reusable body.
+
+Four models, and the split is the whole design:
+
+- **`SmsTemplate`** — a body with `{{ placeholders }}`, written in the admin.
+- **`SmsProviderConfig`** — one team's connection to one gateway, credentials
+  encrypted at rest.
+- **`SmsMessage`** — the outbox. One row per message, drained by a worker.
+- **`SmsEvent`** — every delivery callback, stored before it is acted on.
+
+Nothing is sent while a request is open. `enqueue()` writes a row; the
+`sms_send` command drains the queue. So a provider outage, a slow gateway or a
+burst of messages is a queue-depth problem rather than a timeout on somebody's
+page — and several workers can run at once, because rows are claimed under
+`select_for_update(skip_locked=True)` and no lock is held across the network
+call.
+
+```
+enqueue(template, phone, context)  ->  SmsMessage (queued)
+                                             |
+                              manage.py sms_send  ->  provider
+                                             |
+                                   delivery callback  ->  SmsEvent + delivered_at
+```
+
+### Connecting a provider (per team)
+
+SMS is a **per-team** setting: each team connects its own account and its
+messages are billed to it. A team leader does this from **Settings → SMS** in
+the web app, or through the API:
+
+```bash
+GET  /api/v1/teams/<team>/sms/providers/               # catalogue + what is connected
+POST /api/v1/teams/<team>/sms/providers/eskiz/install/ # {"credentials": {...}}
+POST /api/v1/teams/<team>/sms/providers/eskiz/test/    # re-check without changing anything
+PATCH/DELETE /api/v1/teams/<team>/sms/providers/eskiz/ # enable, default, or remove
+```
+
+The catalogue tells the client which fields a provider needs, so the settings
+screen renders the install form from the API rather than hard-coding Eskiz —
+adding a gateway needs no frontend change. Installing runs a live check (Eskiz's
+balance endpoint proves the credentials) and records `connected` or
+`needs attention` on the row. Credentials go in and never come back out: a read
+returns the sender and the health, not the secrets. `enqueue(..., team=...)`
+sends through that team's connection and fails closed if it has none.
+
+### Setting up a template and sending it
+
+1. In the admin, add an **SMS template**: a `code` (e.g. `payment_due`), a body
+   like `Hello {{ name }}, {{ amount }} is due.`, and the variable names it
+   uses. The declared variables must match the placeholders in the body — a
+   mismatch is refused, so a body can never fail at send time for a missing
+   value.
+2. Queue a message from anywhere in the code:
+
+```python
+from apps.sms.services import enqueue, send_template
+
+send_template("payment_due", "+998901234567", {"name": "Aziz", "amount": "1 000 000"})
+# or, without a template:
+enqueue(phone="+998901234567", body="One-off message")
+```
+
+3. Run the worker from cron (every minute or few):
+
+```bash
+python manage.py sms_send              # one pass
+python manage.py sms_send --watch      # keep running
+python manage.py sms_send --dry-run    # how many are due
+```
+
+`enqueue` takes an `idempotency_key`: the same key returns the row it created
+the first time rather than sending a second SMS, so a retried request is safe.
+
+### What is enforced
+
+- **The body is snapshotted at enqueue time.** Editing a template later never
+  restates a message already queued or sent.
+- **Templates are a whitelist of placeholders**, not Django templates: a body
+  cannot grow loops or attribute lookups just because the engine understands
+  them.
+- **Retries back off, then stop.** A provider failure requeues the row with
+  exponential backoff up to `SMS_MAX_ATTEMPTS`, then marks it `failed`.
+- **A rejection is terminal.** A refusal (bad number, unapproved sender) is not
+  retried, because it would fail identically.
+- **Redelivered callbacks are a no-op.** `(provider, event_id)` is unique.
+- **Credentials are encrypted at rest and never returned.** They are Fernet
+  tokens keyed on `SMS_SECRET_KEY`; the API exposes only the sender and health.
+- **A team without a provider fails closed.** `enqueue(team=...)` raises rather
+  than quietly sending through the deployment's own account.
+- **Only the leader can change it.** `sms.manage` is not in a member's
+  capability set, and the API re-checks it on every call.
+
+### Providers
+
+`settings.SMS_PROVIDERS` maps a code to a class; the code is also the URL
+segment of that provider's callback, `/api/v1/sms/callbacks/<code>/`.
+
+- **`console`** logs instead of sending. It is the default in development and
+  tests, so the whole pipeline runs without a credential or a cost.
+- **`eskiz`** is the Eskiz.uz gateway (`notify.eskiz.uz`), with the token
+  cached in-process and re-fetched on any 401. It sends in batches of up to
+  twelve.
+
+Adding another gateway is one class in `apps/sms/providers/` implementing
+`send`, `send_batch` and the `fields` a team must fill in, plus one line in
+`SMS_PROVIDERS` — no new route, no migration, and no frontend change. The
+delivery callback is where a provider's own report format is normalised into a
+status on the message.
+
+The `SMS_ESKIZ_*` environment credentials are only the **deployment-wide
+fallback** — a message queued with no team (ops, tests) uses them. Customer
+messages use the team's own connection instead.
+
+### Setup
+
+```bash
+python manage.py migrate
+# then, in .env:
+#   SMS_CALLBACK_URL=https://<your-api>/api/v1/sms/callbacks/eskiz/
+#   SMS_CALLBACK_SECRET=<generate one>
+#   SMS_SECRET_KEY=<generate one; encrypts stored credentials>
+```
+
+Each team then connects its own account under **Settings → SMS**. Point the
+gateway's callback (Eskiz takes `callback_url` per send; the console provider
+ignores it) at the callback route, and set `SMS_CALLBACK_SECRET` to require
+`?secret=` on it.
+
 ## Layout
 
 ```
@@ -456,12 +589,13 @@ apps/
   core/             # base models, pagination, error envelope, phone, QR, health
   users/            # User, PhoneLoginSession, services.py, auth endpoints
   telegram/         # bot client, update handlers, webhook, tg_* commands
+  sms/              # outbound SMS: templates, outbox, providers, delivery log
   teams/            # Team, Membership, Invite, capability table
   billing/          # Plan, Subscription, Invoice, Payment, gateways, paywall
   crm/              # Client, contacts, notes; schedules + the money ledger
                     #   me_views.py: the dashboard's cross-team reads
   ops/              # the staff-only operator console
-tests/              # 358 tests
+tests/              # 470 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -516,6 +650,7 @@ python manage.py tg_poll
 | GET/PATCH | `/api/v1/auth/me/` | Bearer | Own profile |
 | POST | `/api/v1/auth/password/set/` | Bearer | Set or change password |
 | POST | `/api/v1/telegram/webhook/<secret>/` | secret | Telegram updates |
+| POST | `/api/v1/sms/callbacks/<provider>/` | secret* | SMS delivery report (*only when `SMS_CALLBACK_SECRET` is set) |
 | POST | `/api/v1/ops/accounts/` | **staff** | Provision a customer: account + team + leader |
 | GET | `/api/v1/me/clients/` | Bearer | Clients across every team you are on |
 | GET | `/api/v1/me/calendar/` | Bearer | Agreed payment dates in a window |
@@ -628,6 +763,7 @@ make fmt       # ruff --fix + black
 make schema    # dump schema.yml
 
 python manage.py crm_post_due   # post instalments that have come due (cron)
+python manage.py sms_send       # drain the SMS outbox (cron)
 ```
 
 Without make: `.venv/Scripts/python.exe -m pytest`, etc.
@@ -649,6 +785,13 @@ docker compose up --build       # api on :8000, postgres on :5432
   missing bot token would otherwise silently disable the only sign-in path.
 - Keep `TELEGRAM_REQUIRE_SECRET_HEADER=True`; it is forced on in production.
 - Rotating `TELEGRAM_WEBHOOK_SECRET` means re-running `tg_webhook set`.
+- SMS is optional: `SMS_DEFAULT_PROVIDER` defaults to `console`, which only
+  logs. Teams connect their own accounts under Settings → SMS; those
+  credentials are encrypted with `SMS_SECRET_KEY` (falling back to
+  `SECRET_KEY`), so set it explicitly if `SECRET_KEY` is ever rotated. Run
+  `sms_send` from cron and set `SMS_CALLBACK_SECRET` for authenticated delivery
+  reports. Setting the deployment-wide provider to `eskiz` still requires the
+  `SMS_ESKIZ_*` fallback credentials at boot.
 - The DRF `phone_login` throttle uses the default local-memory cache, which is
   per-process. Point `CACHES` at Redis before running more than one worker, or
   the per-IP limit is multiplied by your worker count. The per-phone DB limit is

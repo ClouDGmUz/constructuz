@@ -10,7 +10,10 @@ urlpatterns = [
     path("auth/", include("apps.users.urls")),
     path("onboarding/", include("apps.onboarding.urls")),
     path("telegram/", include("apps.telegram.urls")),
+    path("sms/", include("apps.sms.urls")),
     path("teams/", include("apps.teams.urls")),
+    # A team's own SMS connections. Sits with the other team-scoped trees.
+    path("teams/<uuid:team_pk>/sms/", include("apps.sms.team_urls")),
     # Nested under a team on purpose: a client has no meaning outside the team
     # that owns it, and the team id in the path is what every query scopes to.
     path("teams/<uuid:team_pk>/clients/", include("apps.crm.urls")),
