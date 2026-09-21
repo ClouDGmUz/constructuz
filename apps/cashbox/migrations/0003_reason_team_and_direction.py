@@ -19,6 +19,14 @@ column already defaults to and is the only answer that cannot be wrong.
 The backward path is best effort, like ``0002``'s: several teams' catalogues
 collapse into one global set keyed by code, so a name one team changed may win
 over another's.
+
+**This migration stops at the data.** Postgres refuses to ``ALTER`` a table
+that still has pending trigger events from writes in the same transaction, and
+every row this file moves is a write against the table the remaining schema
+changes would alter. Those live in ``0004``, which runs in a transaction of its
+own once these writes have committed. SQLite has no such objection and agreed
+with the single-file version entirely, which is exactly why the split is not
+optional.
 """
 
 from django.db import migrations, models
@@ -146,29 +154,4 @@ class Migration(migrations.Migration):
             field=models.SlugField(max_length=48, verbose_name="code"),
         ),
         migrations.RunPython(fan_out_to_teams, fold_back_to_shared),
-        migrations.AlterField(
-            model_name="cashboxreason",
-            name="team",
-            field=models.ForeignKey(
-                on_delete=django.db.models.deletion.CASCADE,
-                related_name="cashbox_reasons",
-                to="teams.team",
-            ),
-        ),
-        migrations.RemoveIndex(
-            model_name="cashboxreason",
-            name="cashbox_reason_active",
-        ),
-        migrations.AddIndex(
-            model_name="cashboxreason",
-            index=models.Index(
-                fields=["team", "is_active", "sort_order"], name="cashbox_reason_active"
-            ),
-        ),
-        migrations.AddConstraint(
-            model_name="cashboxreason",
-            constraint=models.UniqueConstraint(
-                fields=["team", "code"], name="unique_cashbox_reason_per_team"
-            ),
-        ),
     ]
