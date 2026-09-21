@@ -1,120 +1,22 @@
-"""Give every team its own reasons catalogue, and bind a reason to a direction.
+"""Make room for a per-team catalogue, and for a reason to have a direction.
 
-Two changes that have to land together, because both rewrite the same rows.
+Columns only. The rows move in ``0004`` and the constraints go on in ``0005``
+and ``0006``, because Postgres will not mix them: a transaction that has
+written rows, or added a deferrable foreign key, cannot then ``ALTER`` or
+``CREATE INDEX`` on the same table. Each of those steps therefore gets a
+migration, which is to say a transaction, of its own.
 
-**The catalogue becomes a team's own.** It was global and staff-managed: one
-``fuel`` row shared by everybody, editable only in the Django admin. A team now
-owns its copy and can rename, retire and add to it without a deploy. Every
-existing global row is cloned onto every team and each entry is repointed at
-its own team's clone, so no row changes bucket and no report moves. The globals
-are deleted once nothing references them — ``PROTECT`` is what proves that,
-since it would refuse the delete otherwise.
+The global ``unique`` on ``code`` comes off here, before anything is cloned:
+every team is about to hold a row called ``fuel``, and the first clone would
+collide with it otherwise.
 
-**A reason now says which way money may move under it.** Nothing stopped
-"Salary" being recorded as money in, and the movement form offered the whole
-list either way. The seeded codes take the directions their names always
-implied; anything a deployment added by hand keeps ``both``, which is what the
-column already defaults to and is the only answer that cannot be wrong.
-
-The backward path is best effort, like ``0002``'s: several teams' catalogues
-collapse into one global set keyed by code, so a name one team changed may win
-over another's.
-
-**This migration stops at the data.** Postgres refuses to ``ALTER`` a table
-that still has pending trigger events from writes in the same transaction, and
-every row this file moves is a write against the table the remaining schema
-changes would alter. Those live in ``0004``, which runs in a transaction of its
-own once these writes have committed. SQLite has no such objection and agreed
-with the single-file version entirely, which is exactly why the split is not
-optional.
+SQLite objects to none of this and ran the whole thing as a single file quite
+happily, which is the point of the warning in NEXT.md about what the default
+engine does and does not prove.
 """
 
 from django.db import migrations, models
 import django.db.models.deletion
-
-#: code -> direction, for the rows this project seeded. Anything else a
-#: deployment added keeps the column default.
-SEED_DIRECTIONS = {
-    "opening": "in",
-    "client_payment": "in",
-    "sales": "in",
-    "investment": "in",
-    "materials": "out",
-    "subcontractor": "out",
-    "salary": "out",
-    "fuel": "out",
-    "equipment": "out",
-    "rent": "out",
-    "utilities": "out",
-    "tax": "out",
-    "subscription": "out",
-    "other": "both",
-}
-
-
-def fan_out_to_teams(apps, schema_editor):
-    """Clone the shared catalogue onto every team, then repoint every entry."""
-    CashboxReason = apps.get_model("cashbox", "CashboxReason")
-    CashboxEntry = apps.get_model("cashbox", "CashboxEntry")
-    Team = apps.get_model("teams", "Team")
-
-    shared = list(CashboxReason.objects.filter(team__isnull=True))
-    if not shared:
-        return
-
-    for team in Team.objects.all():
-        CashboxReason.objects.bulk_create(
-            [
-                CashboxReason(
-                    team=team,
-                    code=reason.code,
-                    name=reason.name,
-                    direction=SEED_DIRECTIONS.get(reason.code, reason.direction),
-                    is_active=reason.is_active,
-                    is_system=reason.is_system,
-                    sort_order=reason.sort_order,
-                )
-                for reason in shared
-            ]
-        )
-
-        # One query per team rather than one per entry: the entries of a team
-        # are found through their box, and the clone is found by code.
-        clones = {clone.code: clone.pk for clone in CashboxReason.objects.filter(team=team)}
-        for reason in shared:
-            CashboxEntry.objects.filter(cashbox__team=team, reason_id=reason.pk).update(
-                reason_id=clones[reason.code]
-            )
-
-    # Nothing points at them now, so PROTECT has nothing to refuse.
-    CashboxReason.objects.filter(team__isnull=True).delete()
-
-
-def fold_back_to_shared(apps, schema_editor):
-    """Best effort: one global row per code, and every entry back onto it."""
-    CashboxReason = apps.get_model("cashbox", "CashboxReason")
-    CashboxEntry = apps.get_model("cashbox", "CashboxEntry")
-
-    shared: dict[str, object] = {}
-    for reason in CashboxReason.objects.order_by("sort_order", "name"):
-        if reason.code in shared:
-            continue
-        shared[reason.code] = CashboxReason.objects.create(
-            team=None,
-            code=reason.code,
-            name=reason.name,
-            direction=reason.direction,
-            is_active=reason.is_active,
-            is_system=reason.is_system,
-            sort_order=reason.sort_order,
-        )
-
-    for code, target in shared.items():
-        CashboxEntry.objects.filter(reason__code=code, reason__team__isnull=False).update(
-            reason_id=target.pk
-        )
-
-    CashboxReason.objects.filter(team__isnull=False).delete()
 
 
 class Migration(migrations.Migration):
@@ -153,5 +55,4 @@ class Migration(migrations.Migration):
             name="code",
             field=models.SlugField(max_length=48, verbose_name="code"),
         ),
-        migrations.RunPython(fan_out_to_teams, fold_back_to_shared),
     ]
