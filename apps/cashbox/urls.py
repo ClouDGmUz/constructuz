@@ -14,6 +14,7 @@ from .views import (
     CashboxReasonViewSet,
     CashboxViewSet,
     CashReasonReportView,
+    CashSeriesView,
     CashSummaryView,
 )
 
@@ -39,6 +40,7 @@ urlpatterns = [
     path("summary/", CashSummaryView.as_view(), name="summary"),
     path("reasons/", reason_list, name="reasons"),
     path("reasons/<uuid:pk>/", reason_detail, name="reason-detail"),
+    path("report/series/", CashSeriesView.as_view(), name="report-series"),
     path("report/", CashReasonReportView.as_view(), name="report"),
     path("", cashbox_list, name="cashbox-list"),
     path("<uuid:pk>/", cashbox_detail, name="cashbox-detail"),

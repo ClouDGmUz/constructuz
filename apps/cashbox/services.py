@@ -23,7 +23,7 @@ so the history records both the mistake and the fix.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.db.models import Count, Max, Q, Sum
@@ -636,6 +636,156 @@ def reason_totals(
     ]
 
 
+# --- the shape of it over time ----------------------------------------------
+
+#: How wide a bucket in :func:`balance_series` is. A day for a month, a month
+#: for a year; the caller picks, and the frontend infers one from the range.
+INTERVAL_DAY = "day"
+INTERVAL_WEEK = "week"
+INTERVAL_MONTH = "month"
+SERIES_INTERVALS = (INTERVAL_DAY, INTERVAL_WEEK, INTERVAL_MONTH)
+
+
+def balance_series(
+    team,
+    *,
+    currency: str,
+    since: date | None = None,
+    until: date | None = None,
+    interval: str = INTERVAL_MONTH,
+    cashbox: Cashbox | None = None,
+) -> dict:
+    """In, out and the running balance, bucketed for a chart.
+
+    This is the one read that answers a question the reason report cannot: not
+    *what* the money went on but *when*. It is derived the same way as
+    everything else here — ``SUM(amount)`` over the append-only rows — and never
+    cached, so a point on the line can only ever agree with the ledger under it.
+
+    ``opening`` is what the scope held the day before ``since``; each bucket's
+    ``balance`` is that plus the net of every bucket before it. Empty buckets
+    are filled, so a quiet week is a flat point on the line rather than a gap
+    the reader has to infer. One currency at a time, for the same reason as
+    everywhere else: there is no exchange rate to sum across.
+    """
+    currency = _validated_currency(currency)
+    if interval not in SERIES_INTERVALS:
+        raise CashboxError(f"Unknown interval '{interval}'.", code="bad_interval")
+
+    entries = CashboxEntry.objects.for_team(team).in_currency(currency)
+    if cashbox is not None:
+        entries = entries.for_cashbox(cashbox)
+
+    opening = 0
+    if since is not None:
+        opening = entries.filter(occurred_on__lt=since).balance()
+
+    scoped = entries
+    if since is not None:
+        scoped = scoped.filter(occurred_on__gte=since)
+    if until is not None:
+        scoped = scoped.filter(occurred_on__lte=until)
+
+    # One row per day the scope has anything on; the roll-up into week or month
+    # buckets is arithmetic on a handful of dates, not a second database trip.
+    daily: dict[date, dict] = {}
+    for row in scoped.values("occurred_on").annotate(
+        incoming=Sum("amount", filter=Q(amount__gt=0)),
+        outgoing=Sum("amount", filter=Q(amount__lt=0)),
+        movements=Count("id"),
+    ):
+        daily[row["occurred_on"]] = {
+            "incoming": row["incoming"] or 0,
+            # Stored negative; reported as the positive amount that left.
+            "outgoing": -(row["outgoing"] or 0),
+            "movements": row["movements"],
+        }
+
+    start, end = _series_window(daily, since=since, until=until)
+
+    # Roll the days into buckets. Every day lands in exactly one bucket start,
+    # whether or not that bucket is in the window, so the lookup below is a
+    # direct hit rather than a scan.
+    rolled: dict[date, dict] = {}
+    for day, totals in daily.items():
+        bucket = rolled.setdefault(
+            _bucket_start(day, interval), {"incoming": 0, "outgoing": 0, "movements": 0}
+        )
+        bucket["incoming"] += totals["incoming"]
+        bucket["outgoing"] += totals["outgoing"]
+        bucket["movements"] += totals["movements"]
+
+    buckets = []
+    movement = opening
+    cursor = _bucket_start(start, interval)
+    last = _bucket_start(end, interval)
+    while cursor <= last:
+        totals = rolled.get(cursor)
+        incoming = totals["incoming"] if totals else 0
+        outgoing = totals["outgoing"] if totals else 0
+        net = incoming - outgoing
+        movement += net
+        buckets.append(
+            {
+                "period": _period(cursor, interval),
+                "incoming": incoming,
+                "outgoing": outgoing,
+                "net": net,
+                "balance": movement,
+                "movements": totals["movements"] if totals else 0,
+            }
+        )
+        cursor = _step(cursor, interval)
+
+    return {
+        "currency": currency,
+        "interval": interval,
+        "opening": opening,
+        "buckets": buckets,
+    }
+
+
+def _series_window(daily: dict, *, since: date | None, until: date | None) -> tuple[date, date]:
+    """The first and last day the buckets have to cover.
+
+    An explicit range always wins, even when nothing happened in it: a chart of
+    a chosen window should show that window. Without one, the window is what
+    the rows themselves span, and an empty scope collapses to a single day so
+    there is still a point to draw.
+    """
+    days = sorted(daily)
+    start = since or (days[0] if days else None) or timezone.localdate()
+    end = until or (days[-1] if days else None) or start
+    if end < start:
+        start, end = end, start
+    return start, end
+
+
+def _bucket_start(day: date, interval: str) -> date:
+    """The first day of the bucket ``day`` falls in."""
+    if interval == INTERVAL_MONTH:
+        return day.replace(day=1)
+    if interval == INTERVAL_WEEK:
+        # Monday, which is how a week reads in Uzbekistan.
+        return day - timedelta(days=day.weekday())
+    return day
+
+
+def _step(day: date, interval: str) -> date:
+    """The first day of the next bucket."""
+    if interval == INTERVAL_MONTH:
+        # The 28th plus four days is always in the next month; day 1 of that.
+        return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if interval == INTERVAL_WEEK:
+        return day + timedelta(days=7)
+    return day + timedelta(days=1)
+
+
+def _period(day: date, interval: str) -> str:
+    """A bucket's label: ``YYYY-MM`` for a month, ``YYYY-MM-DD`` otherwise."""
+    return day.strftime("%Y-%m") if interval == INTERVAL_MONTH else day.isoformat()
+
+
 # --- helpers ----------------------------------------------------------------
 
 
@@ -723,6 +873,7 @@ __all__ = [
     "CASHBOX_ENTRY_KINDS",
     "CashboxError",
     "balance",
+    "balance_series",
     "bank_client_payment",
     "cashbox_positions",
     "close_cashbox",

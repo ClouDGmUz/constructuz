@@ -41,6 +41,7 @@ from .serializers import (
     CashboxReasonSerializer,
     CashboxReasonWriteSerializer,
     CashboxSerializer,
+    CashboxSeriesSerializer,
     CashboxStatementSerializer,
     CashboxSummarySerializer,
     CashboxWriteSerializer,
@@ -598,6 +599,61 @@ class CashReasonReportView(TeamCashView):
                 many=True,
             ).data
         )
+
+
+@extend_schema(tags=["cashbox"])
+class CashSeriesView(TeamCashView):
+    """What moved, and what the balance was, bucketed for a chart."""
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("currency", str, description="UZS or USD. Defaults to UZS."),
+            OpenApiParameter("since", str, description="ISO date; buckets from this day on."),
+            OpenApiParameter("until", str, description="ISO date; buckets up to this day."),
+            OpenApiParameter(
+                "interval",
+                str,
+                enum=["day", "week", "month"],
+                description="Bucket width. Defaults to month.",
+            ),
+            OpenApiParameter("cashbox", str, description="Narrow to one box."),
+        ],
+        responses={200: CashboxSeriesSerializer},
+        description=(
+            "The same rows the reason report reads, grouped by time instead of "
+            "by reason: money in, money out, and the running balance at the end "
+            "of each bucket. Empty buckets are filled, so a quiet week is a flat "
+            "point rather than a gap."
+        ),
+    )
+    def get(self, request, team_pk=None):
+        team = self.get_team(request, team_pk)
+        currency = request.query_params.get("currency", "UZS")
+        interval = request.query_params.get("interval", "month")
+        try:
+            since = _date_param(request, "since")
+            until = _date_param(request, "until")
+        except CashboxError as exc:
+            return _error(exc)
+
+        cashbox = None
+        cashbox_id = request.query_params.get("cashbox")
+        if cashbox_id:
+            cashbox = get_object_or_404(Cashbox.objects.for_team(team), pk=cashbox_id)
+
+        try:
+            series = cashbox_service.balance_series(
+                team,
+                currency=currency,
+                since=since,
+                until=until,
+                interval=interval,
+                cashbox=cashbox,
+            )
+        except CashboxError as exc:
+            return _error(exc)
+
+        return Response(CashboxSeriesSerializer(series).data)
 
 
 def _truthy(value) -> bool:

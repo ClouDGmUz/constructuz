@@ -330,3 +330,31 @@ class ReasonTotalSerializer(serializers.Serializer):
     outgoing = MinorUnitsField()
     net = MinorUnitsField()
     movements = serializers.IntegerField()
+
+
+class SeriesBucketSerializer(serializers.Serializer):
+    """One point on the report's line: a day, a week or a month.
+
+    ``balance`` is the running total at the end of the bucket, opening included,
+    so the series carries the same figure the statement would show on that day.
+    """
+
+    period = serializers.CharField(help_text="YYYY-MM for a month, YYYY-MM-DD otherwise.")
+    incoming = MinorUnitsField()
+    outgoing = MinorUnitsField()
+    net = MinorUnitsField()
+    balance = MinorUnitsField(help_text="Running total at the end of this bucket.")
+    movements = serializers.IntegerField()
+
+
+class CashboxSeriesSerializer(serializers.Serializer):
+    """A cash report over time: in, out and the balance, bucketed.
+
+    ``opening`` is what the scope held the day before the first bucket, which is
+    what makes the first ``balance`` a real figure and not just the first net.
+    """
+
+    currency = serializers.CharField()
+    interval = serializers.CharField()
+    opening = MinorUnitsField()
+    buckets = SeriesBucketSerializer(many=True)
