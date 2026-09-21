@@ -501,7 +501,11 @@ in sign because they record two different facts about one event.
   the opposite sign, which is how a mistake gets corrected. Money in or out
   cannot be stored without a reason; the opening float is posted under the
   system's own `opening` row, which no picker offers and no caller may name. A
-  reason history uses is `PROTECT`ed — deactivate it instead of deleting it.
+  reason history uses is `PROTECT`ed, so there is no delete on the endpoint at
+  all: retiring one (`is_active: false`) takes it out of the pickers and leaves
+  every row that quotes it readable, the same shape as closing a box. The code
+  is not editable either — rows quote it and the report groups by it, so
+  changing it would move history into a bucket of a new name.
 - **A payment reaches a box at most once.** `source_ledger_entry` is a
   OneToOne, so a retry and an impatient operator produce one row, not two.
 - **One event, both books, or neither.** Passing `cashbox=` to
@@ -549,7 +553,9 @@ POST .../cashboxes/<id>/entries/bank-payment/
 
 # 5. where things stand
 GET .../cashboxes/summary/              # per currency, then per box
-GET .../cashboxes/reasons/?direction=out # this team's pickable reasons
+GET  .../cashboxes/reasons/?direction=out # this team's pickable reasons
+POST .../cashboxes/reasons/             # add one
+PATCH .../cashboxes/reasons/<id>/       # rename, redirect, reorder, retire
 GET .../cashboxes/<id>/statement/?since=2026-03-01
 GET .../cashboxes/report/?currency=UZS&since=2026-03-01
 ```
@@ -940,7 +946,9 @@ python manage.py tg_poll
 | POST | `.../cashboxes/<id>/entries/<id>/reverse/` | cashbox | Correct a row by posting its opposite |
 | GET | `/api/v1/teams/<id>/cashboxes/<id>/statement/` | cashbox | One box, with a running balance |
 | GET | `/api/v1/teams/<id>/cashboxes/summary/` | cashbox | Holdings per currency, then per box |
-| GET | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | This team's pickable reasons, optionally `?direction=in\|out` |
+| GET | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | This team's pickable reasons, optionally `?direction=in\|out` or `?include_retired=1` |
+| POST | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | Add a reason; the code comes from the name |
+| PATCH | `/api/v1/teams/<id>/cashboxes/reasons/<id>/` | cashbox | Rename, redirect, reorder or retire one |
 | GET | `/api/v1/teams/<id>/cashboxes/report/` | cashbox | What the money went on, by reason, in one currency |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |

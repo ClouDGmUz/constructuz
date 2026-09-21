@@ -33,6 +33,7 @@ from apps.cashbox.services import (
     cashbox_positions,
     close_cashbox,
     create_cashbox,
+    create_reason,
     reason_totals,
     record_expense,
     record_income,
@@ -43,6 +44,7 @@ from apps.cashbox.services import (
     statement,
     team_balances,
     update_cashbox,
+    update_reason,
 )
 from apps.crm.ledger import record_payment
 from apps.crm.ledger import reverse_entry as reverse_ledger_entry
@@ -442,6 +444,185 @@ def test_a_movement_in_the_wrong_direction_is_refused_through_the_api(
 
     assert response.status_code == 400
     assert response.data["error"]["code"] == "reason_direction"
+
+
+# --- keeping the catalogue --------------------------------------------------
+
+
+def reasons_url(team):
+    return reverse("cashbox:reasons", kwargs={"team_pk": team.pk})
+
+
+def reason_url(team, reason):
+    return reverse("cashbox:reason-detail", kwargs={"team_pk": team.pk, "pk": reason.pk})
+
+
+def test_a_leader_adds_a_reason_and_its_code_comes_from_its_name(team):
+    reason = create_reason(team=team, name="Crane hire", direction="out")
+
+    assert reason.code == "crane_hire"
+    assert reason.direction == "out"
+    # After everything already there, so it lands at the foot of the picker.
+    assert reason.sort_order > CashboxReason.objects.for_team(team).get(code="other").sort_order
+
+
+def test_a_new_reason_can_be_posted_under_at_once(team, box):
+    create_reason(team=team, name="Crane hire", direction="out")
+    entry = record_expense(cashbox=box, amount=UZS_800K, reason="crane_hire")
+
+    assert entry.reason.name == "Crane hire"
+
+
+def test_a_second_reason_of_the_same_name_is_refused(team):
+    create_reason(team=team, name="Crane hire", direction="out")
+
+    with pytest.raises(CashboxError) as exc:
+        create_reason(team=team, name="Crane hire", direction="out")
+    assert exc.value.code == "duplicate_reason"
+
+
+def test_two_teams_may_each_add_a_reason_of_the_same_name(team, other_team):
+    ours = create_reason(team=team, name="Crane hire", direction="out")
+    theirs = create_reason(team=other_team, name="Crane hire", direction="out")
+
+    assert ours.code == theirs.code == "crane_hire"
+    assert ours.pk != theirs.pk
+
+
+def test_a_name_with_nothing_to_slugify_is_refused(team):
+    with pytest.raises(CashboxError) as exc:
+        create_reason(team=team, name="!!!", direction="out")
+    assert exc.value.code == "bad_code"
+
+
+def test_a_reason_can_be_renamed_without_moving_its_history(team, box):
+    entry = record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
+    reason = CashboxReason.objects.for_team(team).get(code="fuel")
+
+    update_reason(reason=reason, name="Diesel")
+
+    entry.refresh_from_db()
+    # The row still quotes the same bucket; only what it is called changed.
+    assert entry.reason.code == "fuel"
+    assert entry.reason.name == "Diesel"
+
+
+def test_narrowing_a_direction_leaves_the_rows_already_posted(team, box):
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="other")
+    reason = CashboxReason.objects.for_team(team).get(code="other")
+
+    update_reason(reason=reason, direction="out")
+
+    entry.refresh_from_db()
+    assert entry.amount > 0
+    assert entry.reason.direction == "out"
+    # From here on, though, it is money out only.
+    with pytest.raises(CashboxError) as exc:
+        record_income(cashbox=box, amount=UZS_5M, reason="other")
+    assert exc.value.code == "reason_direction"
+
+
+def test_the_systems_own_reason_cannot_be_edited(team):
+    opening = CashboxReason.objects.for_team(team).get(code="opening")
+
+    with pytest.raises(CashboxError) as exc:
+        update_reason(reason=opening, name="Float")
+    assert exc.value.code == "system_reason"
+
+
+def test_a_leader_adds_a_reason_through_the_api(api_client, team, leader):
+    response = auth(api_client, leader).post(
+        reasons_url(team), {"name": "Crane hire", "direction": "out"}
+    )
+
+    assert response.status_code == 201
+    assert response.data["code"] == "crane_hire"
+    assert response.data["direction"] == "out"
+
+
+def test_a_duplicate_reason_is_a_conflict_through_the_api(api_client, team, leader):
+    create_reason(team=team, name="Crane hire", direction="out")
+
+    response = auth(api_client, leader).post(
+        reasons_url(team), {"name": "Crane hire", "direction": "out"}
+    )
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "duplicate_reason"
+
+
+def test_a_member_reaches_none_of_the_catalogue(api_client, team, member):
+    """Cash is leader-only, so the catalogue is too — read as well as write.
+
+    A member cannot see a box or a movement; a list of what the team spends
+    money on would say much the same thing by another route.
+    """
+    assert auth(api_client, member).get(reasons_url(team)).status_code == 403
+
+    response = auth(api_client, member).post(
+        reasons_url(team), {"name": "Crane hire", "direction": "out"}
+    )
+    assert response.status_code == 403
+
+
+def test_a_retired_reason_leaves_the_picker_and_can_come_back(api_client, team, leader):
+    reason = create_reason(team=team, name="Crane hire", direction="out")
+
+    auth(api_client, leader).patch(reason_url(team, reason), {"is_active": False})
+
+    codes = {row["code"] for row in auth(api_client, leader).get(reasons_url(team)).data}
+    assert "crane_hire" not in codes
+
+    # Still listed when asked for, which is how it is brought back.
+    retired = auth(api_client, leader).get(reasons_url(team), {"include_retired": "1"}).data
+    assert "crane_hire" in {row["code"] for row in retired}
+
+    auth(api_client, leader).patch(reason_url(team, reason), {"is_active": True})
+    codes = {row["code"] for row in auth(api_client, leader).get(reasons_url(team)).data}
+    assert "crane_hire" in codes
+
+
+def test_there_is_no_delete_on_a_reason(api_client, team, leader):
+    reason = create_reason(team=team, name="Crane hire", direction="out")
+
+    response = auth(api_client, leader).delete(reason_url(team, reason))
+    assert response.status_code == 405
+
+
+def test_the_code_cannot_be_changed_through_the_api(api_client, team, leader):
+    reason = create_reason(team=team, name="Crane hire", direction="out")
+
+    auth(api_client, leader).patch(reason_url(team, reason), {"code": "something_else"})
+
+    reason.refresh_from_db()
+    assert reason.code == "crane_hire"
+
+
+def test_another_teams_reason_is_not_reachable(api_client, team, other_team, leader):
+    theirs = create_reason(team=other_team, name="Crane hire", direction="out")
+
+    response = auth(api_client, leader).patch(
+        reverse("cashbox:reason-detail", kwargs={"team_pk": team.pk, "pk": theirs.pk}),
+        {"name": "Ours now"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_the_systems_own_reason_is_not_in_the_catalogue_a_leader_manages(api_client, team, leader):
+    rows = auth(api_client, leader).get(reasons_url(team), {"include_retired": "1"}).data
+    assert "opening" not in {row["code"] for row in rows}
+
+
+@ENFORCED
+def test_an_unpaid_team_reads_its_catalogue_but_cannot_change_it(api_client, team, leader):
+    """The same line the rest of cash draws: reads stay outside the wall."""
+    client = auth(api_client, leader)
+
+    assert client.get(reasons_url(team)).status_code == 200
+
+    response = client.post(reasons_url(team), {"name": "Crane hire", "direction": "out"})
+    assert response.status_code == 402
 
 
 # --- opening balances -------------------------------------------------------

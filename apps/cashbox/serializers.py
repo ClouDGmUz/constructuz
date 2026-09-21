@@ -23,7 +23,14 @@ from apps.billing.money import format_minor
 from apps.crm.models import Currency
 from apps.users.serializers import UserSerializer
 
-from .models import Cashbox, CashboxEntry, CashboxEntryKind, CashboxKind, CashboxReason
+from .models import (
+    Cashbox,
+    CashboxEntry,
+    CashboxEntryKind,
+    CashboxKind,
+    CashboxReason,
+    CashboxReasonDirection,
+)
 
 
 class MinorUnitsField(serializers.IntegerField):
@@ -200,8 +207,46 @@ class CashboxReasonSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CashboxReason
-        fields = ["id", "code", "name", "direction", "sort_order"]
+        fields = ["id", "code", "name", "direction", "sort_order", "is_active"]
         read_only_fields = fields
+
+
+class CashboxReasonWriteSerializer(serializers.Serializer):
+    """Add a reason to this team's catalogue.
+
+    ``code`` is optional and derived from the name when it is left out: it is a
+    reporting key, not something anybody wants to invent twice. ``is_system``
+    is absent on purpose — those rows are the code's to post, and an API that
+    let one be created would let a person hide a row from every picker.
+    """
+
+    name = serializers.CharField(max_length=120)
+    direction = serializers.ChoiceField(choices=CashboxReasonDirection.choices)
+    code = serializers.SlugField(
+        max_length=48,
+        required=False,
+        allow_blank=True,
+        help_text="Defaults to the name, slugified.",
+    )
+    sort_order = serializers.IntegerField(min_value=0, required=False)
+
+
+class CashboxReasonPatchSerializer(serializers.Serializer):
+    """Rename, redirect, reorder or retire one reason.
+
+    The code is not offered. A report groups by it and rows already quote it,
+    so changing it would move history into a bucket of a new name.
+
+    ``is_active`` is how a reason is retired: it leaves the pickers and every
+    row that quotes it stays readable. There is no delete, because ``PROTECT``
+    would refuse one on any reason that has ever been used and a button that
+    works only sometimes is worse than no button.
+    """
+
+    name = serializers.CharField(max_length=120, required=False)
+    direction = serializers.ChoiceField(choices=CashboxReasonDirection.choices, required=False)
+    sort_order = serializers.IntegerField(min_value=0, required=False)
+    is_active = serializers.BooleanField(required=False)
 
 
 class BankPaymentSerializer(serializers.Serializer):

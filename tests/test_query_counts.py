@@ -28,7 +28,12 @@ from django.urls import reverse
 from apps.billing.models import Invoice, InvoiceLine, Plan
 from apps.billing.money import Money
 from apps.billing.services import mark_invoice_paid, subscribe
-from apps.cashbox.services import create_cashbox, record_expense, record_income
+from apps.cashbox.services import (
+    create_cashbox,
+    create_reason,
+    record_expense,
+    record_income,
+)
 from apps.crm.ledger import record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
@@ -191,6 +196,21 @@ def test_cashbox_entries_do_not_query_per_movement(api_client, team, leader):
     assert_flat(
         auth(api_client, leader),
         reverse("cashbox:entry-list", kwargs={"team_pk": team.pk, "cashbox_pk": box.pk}),
+        seed,
+    )
+
+
+def test_the_reasons_catalogue_does_not_query_per_reason(api_client, team, leader):
+    """A picker is built from one list, however long a team's list grows."""
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            create_reason(team=team, name=f"Reason {next(counter)}", direction="out")
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("cashbox:reasons", kwargs={"team_pk": team.pk}),
         seed,
     )
 
