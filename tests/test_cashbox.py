@@ -18,6 +18,7 @@ from apps.billing.models import Plan
 from apps.billing.money import Money
 from apps.billing.services import mark_invoice_paid, subscribe
 from apps.cashbox.models import (
+    SEED_REASONS,
     Cashbox,
     CashboxEntry,
     CashboxEntryKind,
@@ -37,6 +38,7 @@ from apps.cashbox.services import (
     record_income,
     reopen_cashbox,
     reverse_entry,
+    seed_reasons,
     set_opening_balance,
     statement,
     team_balances,
@@ -131,9 +133,13 @@ def plan(db) -> Plan:
 
 
 @pytest.fixture
-def other_reason(db) -> CashboxReason:
-    """The seeded catch-all, for rows that only care about sign or shape."""
-    return CashboxReason.objects.get(code="other")
+def other_reason(team) -> CashboxReason:
+    """This team's seeded catch-all, for rows that only care about sign or shape.
+
+    Scoped to the team: the catalogue is per team, so a bare code stops
+    identifying one row the moment a test has a second team.
+    """
+    return CashboxReason.objects.for_team(team).get(code="other")
 
 
 def auth(api_client, user):
@@ -307,6 +313,137 @@ def test_a_movement_without_a_reason_is_refused_through_the_api(api_client, team
     assert response.data["error"]["code"] == "reason_required"
 
 
+def test_a_reason_is_bound_to_the_way_money_moves(box):
+    """A salary is not a thing money arrives as."""
+    with pytest.raises(CashboxError) as exc:
+        record_income(cashbox=box, amount=UZS_5M, reason="salary")
+    assert exc.value.code == "reason_direction"
+
+    with pytest.raises(CashboxError) as exc:
+        record_expense(cashbox=box, amount=UZS_5M, reason="investment")
+    assert exc.value.code == "reason_direction"
+
+
+def test_a_reason_that_runs_both_ways_takes_either(box):
+    assert record_income(cashbox=box, amount=UZS_5M, reason="other").amount > 0
+    assert record_expense(cashbox=box, amount=UZS_800K, reason="other").amount < 0
+
+
+def test_reversing_an_income_keeps_its_money_in_reason(box):
+    """The check is on what a person posts, not on what a correction writes.
+
+    A reversal carries the original's reason against the opposite sign, so
+    undoing money in *is* money out under a reason that only admits money in.
+    Enforcing the direction on every row rather than on the choice would make
+    a mistake impossible to correct.
+    """
+    entry = record_income(cashbox=box, amount=UZS_5M, reason="sales")
+    reversal = reverse_entry(entry=entry, reason="Paid the wrong box")
+
+    assert reversal.amount == -entry.amount
+    assert reversal.reason.code == "sales"
+    assert balance(box) == Money(0, "UZS")
+
+
+def test_a_person_cannot_post_under_the_systems_own_reason(box):
+    """Refused by the service, not only by the serializer's queryset.
+
+    The service is what writes the row, so the rule belongs where a second
+    caller cannot get around it.
+    """
+    with pytest.raises(CashboxError) as exc:
+        record_income(cashbox=box, amount=UZS_5M, reason="opening")
+    assert exc.value.code == "bad_reason"
+
+
+def test_a_retired_reason_cannot_be_posted_under(box):
+    reason = CashboxReason.objects.for_team(box.team).get(code="fuel")
+    reason.is_active = False
+    reason.save(update_fields=["is_active"])
+
+    with pytest.raises(CashboxError) as exc:
+        record_expense(cashbox=box, amount=UZS_800K, reason="fuel")
+    assert exc.value.code == "bad_reason"
+
+
+# --- a catalogue per team ---------------------------------------------------
+
+
+def test_a_new_team_is_given_the_starting_catalogue(team):
+    catalogue = CashboxReason.objects.for_team(team)
+
+    assert catalogue.count() == len(SEED_REASONS)
+    assert catalogue.get(code="salary").direction == "out"
+    assert catalogue.get(code="sales").direction == "in"
+    assert catalogue.get(code="other").direction == "both"
+
+
+def test_two_teams_hold_their_own_rows_under_the_same_code(team, other_team):
+    ours = CashboxReason.objects.for_team(team).get(code="fuel")
+    theirs = CashboxReason.objects.for_team(other_team).get(code="fuel")
+
+    assert ours.pk != theirs.pk
+    # Renaming ours is not an edit to anybody else's book.
+    ours.name = "Diesel"
+    ours.save(update_fields=["name"])
+    theirs.refresh_from_db()
+    assert theirs.name == "Fuel and transport"
+
+
+def test_a_reason_from_another_teams_catalogue_is_unknown_here(box, other_team):
+    theirs = CashboxReason.objects.for_team(other_team).get(code="fuel")
+    theirs.code = "their_own_fuel"
+    theirs.save(update_fields=["code"])
+
+    with pytest.raises(CashboxError) as exc:
+        record_expense(cashbox=box, amount=UZS_800K, reason="their_own_fuel")
+    assert exc.value.code == "bad_reason"
+
+
+def test_seeding_a_team_twice_changes_nothing(team):
+    before = CashboxReason.objects.for_team(team).get(code="fuel")
+    before.name = "Diesel"
+    before.save(update_fields=["name"])
+
+    assert seed_reasons(team) == 0
+    before.refresh_from_db()
+    assert before.name == "Diesel"
+    assert CashboxReason.objects.for_team(team).count() == len(SEED_REASONS)
+
+
+def test_the_catalogue_can_be_asked_for_one_direction(api_client, team, leader, box):
+    url = reverse("cashbox:reasons", kwargs={"team_pk": team.pk})
+
+    incoming = {row["code"] for row in auth(api_client, leader).get(url, {"direction": "in"}).data}
+    outgoing = {row["code"] for row in auth(api_client, leader).get(url, {"direction": "out"}).data}
+
+    assert "sales" in incoming and "salary" not in incoming
+    assert "salary" in outgoing and "sales" not in outgoing
+    # A reason that runs both ways belongs in both answers.
+    assert "other" in incoming and "other" in outgoing
+
+
+def test_the_catalogue_is_only_this_teams(api_client, team, other_team, leader):
+    CashboxReason.objects.for_team(other_team).filter(code="fuel").update(code="their_own_fuel")
+
+    url = reverse("cashbox:reasons", kwargs={"team_pk": team.pk})
+    codes = {row["code"] for row in auth(api_client, leader).get(url).data}
+
+    assert "fuel" in codes
+    assert "their_own_fuel" not in codes
+
+
+def test_a_movement_in_the_wrong_direction_is_refused_through_the_api(
+    api_client, team, leader, box
+):
+    response = auth(api_client, leader).post(
+        entries_url(team, box), {"kind": "income", "amount": UZS_5M, "reason": "salary"}
+    )
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "reason_direction"
+
+
 # --- opening balances -------------------------------------------------------
 
 
@@ -454,10 +591,12 @@ def test_each_box_reports_its_own_position(team, box, bank_box):
 
 
 def test_categories_report_in_and_out_separately(team, box):
-    record_income(cashbox=box, amount=UZS_5M, reason="materials")
-    record_expense(cashbox=box, amount=UZS_5M, reason="materials")
+    # "Other" is the seeded reason that genuinely runs both ways, which is what
+    # this is about: one bucket that took money in and paid money out.
+    record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_expense(cashbox=box, amount=UZS_5M, reason="other")
 
-    row = next(r for r in reason_totals(team, currency="UZS") if r["reason"] == "materials")
+    row = next(r for r in reason_totals(team, currency="UZS") if r["reason"] == "other")
     # Netting these to zero would say nothing happened. Something did.
     assert row["incoming"] == Money(UZS_5M, "UZS")
     assert row["outgoing"] == Money(UZS_5M, "UZS")

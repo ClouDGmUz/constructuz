@@ -19,10 +19,10 @@ The shape of the module:
     will one day disagree with the rows it claims to add up.
 
 ``CashboxReason``
-    What a movement was for. A small, staff-managed catalogue every team
-    shares: a foreign key rather than a choices list, so one more reason is a
-    row and not a migration, and a report can be grouped by a code that means
-    the same thing on every team.
+    What a movement was for, and which way money may move under it. A
+    catalogue each team owns, seeded with the same starting list: a foreign key
+    rather than a choices list, so one more reason is a row a leader adds and
+    not a migration somebody has to deploy.
 
 **The sign convention is the opposite of the client ledger's, and that is not
 an accident.** Here, positive means *we are holding more*. There, positive
@@ -89,14 +89,68 @@ IN_KINDS = frozenset({CashboxEntryKind.INCOME, CashboxEntryKind.OPENING})
 OUT_KINDS = frozenset({CashboxEntryKind.EXPENSE})
 
 
+class CashboxReasonDirection(models.TextChoices):
+    """Which way money is allowed to move under a reason.
+
+    A salary is not a thing money arrives as, and an owner's contribution is
+    not a thing it leaves as. Binding the direction to the reason is what lets
+    a movement form offer the dozen reasons that can apply instead of every
+    reason that exists, and what stops "Salary" appearing against money in.
+
+    ``BOTH`` is not a hedge. A reason like "Other" genuinely runs both ways,
+    and forcing it into two rows would split a bucket that reads as one.
+    """
+
+    IN = "in", _("Money in")
+    OUT = "out", _("Money out")
+    BOTH = "both", _("Both ways")
+
+
+#: The directions a movement of this kind may pick from.
+DIRECTIONS_FOR_KIND = {
+    CashboxEntryKind.INCOME: (CashboxReasonDirection.IN, CashboxReasonDirection.BOTH),
+    CashboxEntryKind.OPENING: (CashboxReasonDirection.IN, CashboxReasonDirection.BOTH),
+    CashboxEntryKind.EXPENSE: (CashboxReasonDirection.OUT, CashboxReasonDirection.BOTH),
+}
+
+
 #: Reasons the system posts on its own behalf. They are hidden from every
-#: picker and every team report keeps its own codes stable.
+#: picker, so a person can never choose one by mistake.
 OPENING_REASON_CODE = "opening"
 CLIENT_PAYMENT_REASON_CODE = "client_payment"
 OTHER_REASON_CODE = "other"
 
 
+#: The catalogue every team starts with: ``(code, name, direction, is_system,
+#: sort_order)``. A team owns its copy from the moment it is created and may
+#: rename, retire or add to it; this list is only the starting point, which is
+#: why editing it changes nothing for a team that already exists.
+#:
+#: The directions are what the names already implied. A salary is not money
+#: arriving and an owner's contribution is not money leaving; ``other`` is the
+#: one row that genuinely runs both ways.
+SEED_REASONS = [
+    ("opening", "Opening balance", "in", True, 0),
+    ("client_payment", "Client payment", "in", False, 10),
+    ("sales", "Other sales", "in", False, 20),
+    ("investment", "Owner contribution", "in", False, 30),
+    ("materials", "Materials", "out", False, 40),
+    ("subcontractor", "Subcontractor", "out", False, 50),
+    ("salary", "Salary", "out", False, 60),
+    ("fuel", "Fuel and transport", "out", False, 70),
+    ("equipment", "Equipment and tools", "out", False, 80),
+    ("rent", "Rent", "out", False, 90),
+    ("utilities", "Utilities", "out", False, 100),
+    ("tax", "Tax and duties", "out", False, 110),
+    ("subscription", "Software and subscriptions", "out", False, 120),
+    ("other", "Other", "both", False, 130),
+]
+
+
 class CashboxReasonQuerySet(models.QuerySet):
+    def for_team(self, team):
+        return self.filter(team=team)
+
     def active(self):
         return self.filter(is_active=True)
 
@@ -104,24 +158,44 @@ class CashboxReasonQuerySet(models.QuerySet):
         """What a movement form offers: live, and not a system row."""
         return self.active().filter(is_system=False)
 
+    def for_kind(self, kind):
+        """Narrowed to the reasons a movement of this kind may carry.
+
+        An unknown kind matches nothing rather than everything: a picker that
+        silently widens when it is asked the wrong question is how a salary
+        ends up recorded as money in.
+        """
+        return self.filter(direction__in=DIRECTIONS_FOR_KIND.get(kind, ()))
+
 
 class CashboxReason(BaseModel):
-    """What a movement was for.
+    """What a movement was for, and which way money may move under it.
 
     A row rather than a choices list, so adding a reason the day a crew starts
-    a new kind of job is an operator's action and not a deploy. Global on
-    purpose: the code is what reports group by, and a report is only worth
-    reading across teams if "fuel" means the same thing on all of them.
+    a new kind of job is something a leader does and not something that has to
+    be deployed. Each team owns its own catalogue, seeded from
+    :data:`SEED_REASONS` when the team is created: two teams both calling a row
+    ``fuel`` is normal and means nothing to each other, which is why ``code`` is
+    unique per team rather than globally.
 
-    ``is_system`` rows (the opening balance) are posted by the code itself and
-    kept out of the pickers, so a person can never choose one by mistake.
-    ``PROTECT`` on the entry's side means a reason that history already uses
-    cannot be deleted — the same refusal to rewrite the past the rest of the
-    module is built on.
+    ``is_system`` rows — the opening balance — are posted by the code itself
+    and kept out of the pickers, so a person can never choose one by mistake. ``PROTECT`` on the entry's side means a reason
+    that history already uses cannot be deleted — the same refusal to rewrite
+    the past the rest of the module is built on. Retiring one is
+    ``is_active = False``, which takes it out of the pickers and leaves every
+    row that quotes it readable.
     """
 
-    code = models.SlugField(_("code"), max_length=48, unique=True)
+    team = models.ForeignKey("teams.Team", related_name="cashbox_reasons", on_delete=models.CASCADE)
+    code = models.SlugField(_("code"), max_length=48)
     name = models.CharField(_("name"), max_length=120)
+    direction = models.CharField(
+        _("direction"),
+        max_length=8,
+        choices=CashboxReasonDirection.choices,
+        default=CashboxReasonDirection.BOTH,
+        help_text="Which way money may move under this reason.",
+    )
     is_active = models.BooleanField(_("active"), default=True)
     is_system = models.BooleanField(
         _("system"),
@@ -136,12 +210,22 @@ class CashboxReason(BaseModel):
         verbose_name = _("cashbox reason")
         verbose_name_plural = _("cashbox reasons")
         ordering = ["sort_order", "name"]
+        constraints = [
+            # Two rows sharing a code on one team is two buckets a report
+            # cannot tell apart. Across teams it is simply two teams using the
+            # same word, which is none of the database's business.
+            models.UniqueConstraint(fields=["team", "code"], name="unique_cashbox_reason_per_team"),
+        ]
         indexes = [
-            models.Index(fields=["is_active", "sort_order"], name="cashbox_reason_active"),
+            models.Index(fields=["team", "is_active", "sort_order"], name="cashbox_reason_active"),
         ]
 
     def __str__(self) -> str:
         return self.name
+
+    def allows(self, kind) -> bool:
+        """Whether a movement of this kind may be posted under this reason."""
+        return self.direction in DIRECTIONS_FOR_KIND.get(kind, ())
 
 
 class CashboxQuerySet(models.QuerySet):
