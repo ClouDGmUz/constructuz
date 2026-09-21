@@ -36,6 +36,7 @@ from .models import (
     IN_KINDS,
     OPENING_REASON_CODE,
     OUT_KINDS,
+    SEED_REASONS,
     Cashbox,
     CashboxEntry,
     CashboxEntryKind,
@@ -50,6 +51,37 @@ class CashboxError(Exception):
     def __init__(self, message: str, code: str = "cashbox_error"):
         super().__init__(message)
         self.code = code
+
+
+# --- the reasons catalogue --------------------------------------------------
+
+
+def seed_reasons(team) -> int:
+    """Give a team the starting catalogue. Returns how many rows were written.
+
+    Idempotent by ``(team, code)``, so running it twice on a team that already
+    has its catalogue adds nothing and overwrites nothing — a team that has
+    renamed "Fuel and transport" keeps its own name for it.
+
+    Unlike billing's provisioning, a failure here is not survivable and must
+    not be swallowed: a movement has to name a reason, so a team with an empty
+    catalogue cannot record money at all.
+    """
+    existing = set(CashboxReason.objects.for_team(team).values_list("code", flat=True))
+    fresh = [
+        CashboxReason(
+            team=team,
+            code=code,
+            name=name,
+            direction=direction,
+            is_system=is_system,
+            sort_order=sort_order,
+        )
+        for code, name, direction, is_system, sort_order in SEED_REASONS
+        if code not in existing
+    ]
+    CashboxReason.objects.bulk_create(fresh)
+    return len(fresh)
 
 
 # --- boxes ------------------------------------------------------------------
@@ -208,7 +240,7 @@ def record_entry(
         kind=kind,
         amount=signed,
         occurred_on=occurred_on,
-        reason=_reason_for(kind, reason),
+        reason=_reason_for(cashbox.team, kind, reason),
         description=description,
         counterparty=counterparty,
         reference=reference,
@@ -279,7 +311,9 @@ def bank_client_payment(
         # The ledger holds a payment negative; the drawer holds it positive.
         amount=-ledger_entry.amount,
         occurred_on=occurred_on or ledger_entry.occurred_on,
-        reason=_resolve_reason(CLIENT_PAYMENT_REASON_CODE),
+        # The system's own row for this, on this team: a banked payment is
+        # posted by the code, so it is not the person's reason to choose.
+        reason=_system_reason(cashbox.team, CLIENT_PAYMENT_REASON_CODE),
         description=description or f"Payment from {ledger_entry.client.name}",
         counterparty=ledger_entry.client.name,
         reference=reference or ledger_entry.reference,
@@ -535,34 +569,53 @@ def _validated_name(name: str) -> str:
     return cleaned
 
 
-def _reason_for(kind: str, code: str) -> CashboxReason:
-    """The reason to store on a movement.
+def _reason_for(team, kind: str, code: str) -> CashboxReason:
+    """The reason to store on a movement, from this team's own catalogue.
 
     An opening balance's reason is the system's to pick, not the caller's, so
     the same row is written whether or not a reason was sent. Money in or out
     must name one: an amount a report cannot place is the problem this module
     exists to prevent.
+
+    The direction is checked here rather than in :func:`_append`, because a
+    reversal posts the original's reason against the opposite sign and must
+    keep doing so — reversing an income is money leaving under a reason that
+    only admits money arriving, and that is correct.
     """
     if kind == CashboxEntryKind.OPENING:
-        return _system_reason(OPENING_REASON_CODE)
+        return _system_reason(team, OPENING_REASON_CODE)
     if not code:
         raise CashboxError("Choose a reason for this movement.", code="reason_required")
-    return _resolve_reason(code)
+
+    reason = _resolve_reason(team, code)
+    if not reason.allows(kind):
+        raise CashboxError(
+            f"'{reason.name}' is not a reason money can move that way.",
+            code="reason_direction",
+        )
+    return reason
 
 
-def _resolve_reason(code: str) -> CashboxReason:
+def _resolve_reason(team, code: str) -> CashboxReason:
+    """A reason a person is allowed to choose, on this team.
+
+    System rows are excluded here and not only in the serializer's queryset:
+    the service is what writes the row, so the rule that a person never posts
+    under the system's own reason belongs where it cannot be bypassed by a
+    second caller.
+    """
     try:
-        return CashboxReason.objects.get(code=code, is_active=True)
+        return CashboxReason.objects.for_team(team).pickable().get(code=code)
     except CashboxReason.DoesNotExist:
         raise CashboxError(f"Unknown reason '{code}'.", code="bad_reason") from None
 
 
-def _system_reason(code: str) -> CashboxReason:
+def _system_reason(team, code: str) -> CashboxReason:
     try:
-        return CashboxReason.objects.get(code=code)
-    except CashboxReason.DoesNotExist:  # pragma: no cover - seeded by migration
+        return CashboxReason.objects.for_team(team).get(code=code)
+    except CashboxReason.DoesNotExist:  # pragma: no cover - seeded on team creation
         raise CashboxError(
-            f"The '{code}' reason is missing. Run migrations.", code="bad_reason"
+            f"The '{code}' reason is missing for this team.", code="bad_reason"
         ) from None
 
 

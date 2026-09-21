@@ -490,12 +490,18 @@ in sign because they record two different facts about one event.
   read-only. The one correction is `POST .../reverse/`, which posts the
   opposite and leaves both visible. A reversal carries the reason of the row
   it undoes, so the report cancels in the same bucket.
-- **Every movement has a reason.** `CashboxReason` is a small, staff-managed
-  catalogue every team shares, so one more reason is a row rather than a deploy
-  and a report groups by a code that means the same thing across teams. Money in
-  or out cannot be stored without one; the opening float is posted under the
-  system's own `opening` reason, which no picker offers. A reason history uses
-  is `PROTECT`ed — deactivate it instead of deleting it.
+- **Every movement has a reason, and a reason knows which way money moves.**
+  `CashboxReason` is a catalogue each team owns, seeded from `SEED_REASONS` by
+  a `post_save` signal the moment the team is created, so one more reason is a
+  row a leader adds rather than a deploy. `direction` is `in`, `out` or `both`:
+  a salary is not a thing money arrives as, so the movement form offers the
+  reasons that can apply instead of the whole list twice, and the service
+  refuses a mismatch with `reason_direction`. The check is on what a person
+  posts, not on every row — a reversal carries the original's reason against
+  the opposite sign, which is how a mistake gets corrected. Money in or out
+  cannot be stored without a reason; the opening float is posted under the
+  system's own `opening` row, which no picker offers and no caller may name. A
+  reason history uses is `PROTECT`ed — deactivate it instead of deleting it.
 - **A payment reaches a box at most once.** `source_ledger_entry` is a
   OneToOne, so a retry and an impatient operator produce one row, not two.
 - **One event, both books, or neither.** Passing `cashbox=` to
@@ -543,7 +549,7 @@ POST .../cashboxes/<id>/entries/bank-payment/
 
 # 5. where things stand
 GET .../cashboxes/summary/              # per currency, then per box
-GET .../cashboxes/reasons/              # the pickable reasons catalogue
+GET .../cashboxes/reasons/?direction=out # this team's pickable reasons
 GET .../cashboxes/<id>/statement/?since=2026-03-01
 GET .../cashboxes/report/?currency=UZS&since=2026-03-01
 ```
@@ -934,7 +940,7 @@ python manage.py tg_poll
 | POST | `.../cashboxes/<id>/entries/<id>/reverse/` | cashbox | Correct a row by posting its opposite |
 | GET | `/api/v1/teams/<id>/cashboxes/<id>/statement/` | cashbox | One box, with a running balance |
 | GET | `/api/v1/teams/<id>/cashboxes/summary/` | cashbox | Holdings per currency, then per box |
-| GET | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | The pickable reasons catalogue |
+| GET | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | This team's pickable reasons, optionally `?direction=in\|out` |
 | GET | `/api/v1/teams/<id>/cashboxes/report/` | cashbox | What the money went on, by reason, in one currency |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |

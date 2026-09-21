@@ -6,3 +6,6 @@ class CashboxConfig(AppConfig):
     name = "apps.cashbox"
     label = "cashbox"
     verbose_name = "Cashbox"
+
+    def ready(self) -> None:
+        from . import signals  # noqa: F401

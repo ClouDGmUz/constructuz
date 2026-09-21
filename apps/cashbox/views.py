@@ -31,7 +31,7 @@ from apps.teams.roles import CASHBOX_MANAGE, CASHBOX_VIEW
 from apps.teams.viewsets import TeamScopedViewSet
 
 from . import services as cashbox_service
-from .models import Cashbox, CashboxEntry, CashboxReason
+from .models import Cashbox, CashboxEntry, CashboxEntryKind, CashboxReason
 from .serializers import (
     BankPaymentSerializer,
     CashboxEntrySerializer,
@@ -126,9 +126,22 @@ class CashboxViewSet(TeamScopedViewSet):
         return super().list(request, *args, **kwargs)
 
     @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="direction",
+                description=(
+                    "Narrow to the reasons money may move this way under: "
+                    "`in` or `out`. Reasons that run both ways are in both "
+                    "answers. Omit for the whole catalogue."
+                ),
+                required=False,
+                type=str,
+                enum=["in", "out"],
+            )
+        ],
         responses={200: CashboxReasonSerializer(many=True)},
         description=(
-            "The shared reasons catalogue, for a movement form. System reasons "
+            "This team's reasons catalogue, for a movement form. System reasons "
             "such as the opening balance are never offered: the code picks those "
             "itself."
         ),
@@ -136,8 +149,20 @@ class CashboxViewSet(TeamScopedViewSet):
     @action(detail=False, methods=["get"])
     def reasons(self, request, team_pk=None):
         self.required_capability = CASHBOX_VIEW
-        catalogue = CashboxReason.objects.pickable().order_by("sort_order", "name")
-        return Response(CashboxReasonSerializer(catalogue, many=True).data)
+        catalogue = CashboxReason.objects.for_team(self.get_team()).pickable()
+
+        # `in` and `out` are the two buttons on the form; the kind they post is
+        # what a reason's direction is actually matched against, so the filter
+        # is expressed in kinds rather than repeating the mapping here.
+        direction = request.query_params.get("direction")
+        if direction == "in":
+            catalogue = catalogue.for_kind(CashboxEntryKind.INCOME)
+        elif direction == "out":
+            catalogue = catalogue.for_kind(CashboxEntryKind.EXPENSE)
+
+        return Response(
+            CashboxReasonSerializer(catalogue.order_by("sort_order", "name"), many=True).data
+        )
 
     @extend_schema(request=CashboxWriteSerializer, responses={201: CashboxSerializer})
     def create(self, request, *args, **kwargs):
@@ -307,10 +332,6 @@ class CashboxEntryViewSet(TeamScopedViewSet):
         serializer.is_valid(raise_exception=True)
 
         data = dict(serializer.validated_data)
-        # The serializer hands over a reason row; the service speaks in codes.
-        reason = data.pop("reason", None)
-        if reason is not None:
-            data["reason"] = reason.code
 
         try:
             entry = cashbox_service.record_entry(cashbox=cashbox, actor=request.user, **data)

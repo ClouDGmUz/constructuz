@@ -19,18 +19,25 @@ class CashboxEntryInline(admin.TabularInline):
 
 @admin.register(CashboxReason)
 class CashboxReasonAdmin(admin.ModelAdmin):
-    """The shared catalogue a movement picks its reason from.
+    """The catalogue a team's movements pick their reason from.
 
-    Edit a name freely — a report groups by the stable ``code``. A reason that
-    history already uses cannot be deleted (the entry's ``PROTECT`` refuses it);
-    deactivate it instead, which takes it out of the pickers and leaves the rows
-    that quote it intact.
+    One per team, seeded when the team is created. Edit a name freely — a
+    report groups by the stable ``code``. A reason that history already uses
+    cannot be deleted (the entry's ``PROTECT`` refuses it); deactivate it
+    instead, which takes it out of the pickers and leaves the rows that quote
+    it intact.
+
+    ``direction`` is what keeps a salary off the money-in form. Widening one to
+    ``both`` is always safe; narrowing it does not touch the rows already
+    posted, which is the point of checking it when a movement is written rather
+    than when it is read.
     """
 
-    list_display = ["code", "name", "is_active", "is_system", "sort_order"]
-    list_filter = ["is_active", "is_system"]
-    search_fields = ["code", "name"]
-    ordering = ["sort_order", "name"]
+    list_display = ["code", "name", "team", "direction", "is_active", "is_system", "sort_order"]
+    list_filter = ["direction", "is_active", "is_system"]
+    list_select_related = ["team"]
+    search_fields = ["code", "name", "team__name"]
+    ordering = ["team__name", "sort_order", "name"]
     readonly_fields = ["created_at", "updated_at"]
 
 

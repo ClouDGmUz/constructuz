@@ -168,14 +168,19 @@ class CashboxEntryWriteSerializer(serializers.Serializer):
         default=CashboxEntryKind.EXPENSE,
     )
     amount = AmountField()
-    reason = serializers.SlugRelatedField(
-        slug_field="code",
-        queryset=CashboxReason.objects.pickable(),
+    # A code, not a related object. The catalogue is per team, so two teams
+    # both holding a row called "fuel" is the normal case and resolving a bare
+    # code against every team's rows would be ambiguous by construction. The
+    # service looks it up inside the team that owns the box, which is also
+    # where the direction is checked.
+    reason = serializers.SlugField(
+        max_length=48,
         required=False,
-        allow_null=True,
+        allow_blank=True,
         help_text=(
-            "What the money was for, by reason code. Required for income and "
-            "expense; an opening balance is posted under the system reason."
+            "What the money was for, by reason code, from this team's "
+            "catalogue. Required for income and expense; an opening balance is "
+            "posted under the system reason."
         ),
     )
     occurred_on = serializers.DateField(
@@ -187,11 +192,15 @@ class CashboxEntryWriteSerializer(serializers.Serializer):
 
 
 class CashboxReasonSerializer(serializers.ModelSerializer):
-    """One entry in the shared reasons catalogue, as a form lists it."""
+    """One entry in a team's reasons catalogue, as a form lists it.
+
+    ``direction`` is carried so a movement form can offer the reasons that
+    apply to the button that was pressed, rather than the whole list twice.
+    """
 
     class Meta:
         model = CashboxReason
-        fields = ["code", "name"]
+        fields = ["id", "code", "name", "direction", "sort_order"]
         read_only_fields = fields
 
 
