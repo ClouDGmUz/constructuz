@@ -26,8 +26,9 @@ from __future__ import annotations
 from datetime import date
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Max, Q, Sum
 from django.utils import timezone
+from django.utils.text import slugify
 
 from apps.billing.money import Money
 
@@ -41,6 +42,7 @@ from .models import (
     CashboxEntry,
     CashboxEntryKind,
     CashboxReason,
+    CashboxReasonDirection,
     Currency,
 )
 
@@ -82,6 +84,101 @@ def seed_reasons(team) -> int:
     ]
     CashboxReason.objects.bulk_create(fresh)
     return len(fresh)
+
+
+def create_reason(
+    *,
+    team,
+    name: str,
+    direction: str,
+    code: str = "",
+    sort_order: int | None = None,
+) -> CashboxReason:
+    """Add a reason to a team's catalogue.
+
+    The code is derived from the name rather than asked for, because a code is
+    a reporting key and not a thing anybody wants to invent twice. A caller
+    that has its own may pass one.
+
+    A collision is refused rather than suffixed: ``fuel_2`` in a report is a
+    bucket nobody can explain, and two reasons with one name is almost always
+    somebody adding a row that already exists.
+    """
+    name = (name or "").strip()
+    if not name:
+        raise CashboxError("A reason needs a name.", code="name_required")
+
+    code = (code or slugify(name)).strip().replace("-", "_")[:48].strip("_")
+    if not code:
+        raise CashboxError(
+            "That name has no letters or digits to make a code from.", code="bad_code"
+        )
+    if direction not in CashboxReasonDirection.values:
+        raise CashboxError(f"Unknown direction '{direction}'.", code="bad_direction")
+
+    if CashboxReason.objects.for_team(team).filter(code=code).exists():
+        raise CashboxError(
+            f"This team already has a reason called '{name}'.", code="duplicate_reason"
+        )
+
+    if sort_order is None:
+        # After everything already there, so a new row lands at the bottom of
+        # the picker rather than in the middle of a list somebody has ordered.
+        last = CashboxReason.objects.for_team(team).aggregate(top=Max("sort_order"))["top"]
+        sort_order = (last or 0) + 10
+
+    return CashboxReason.objects.create(
+        team=team,
+        code=code,
+        name=name,
+        direction=direction,
+        sort_order=sort_order,
+    )
+
+
+def update_reason(*, reason: CashboxReason, **fields) -> CashboxReason:
+    """Rename, redirect, reorder or retire one reason.
+
+    The code is not editable. A report groups by it and rows already quote it,
+    so changing it would silently move history into a bucket of a new name —
+    which is the one thing this module does not do.
+
+    Narrowing a direction does not touch the rows already posted under it. The
+    check happens when a movement is written, so past entries stay exactly as
+    they were recorded; the narrower rule applies from here on.
+    """
+    if reason.is_system:
+        raise CashboxError(
+            f"'{reason.name}' is the system's own reason and is not editable.",
+            code="system_reason",
+        )
+
+    changed = []
+    if "name" in fields:
+        name = (fields["name"] or "").strip()
+        if not name:
+            raise CashboxError("A reason needs a name.", code="name_required")
+        reason.name = name
+        changed.append("name")
+
+    if "direction" in fields:
+        direction = fields["direction"]
+        if direction not in CashboxReasonDirection.values:
+            raise CashboxError(f"Unknown direction '{direction}'.", code="bad_direction")
+        reason.direction = direction
+        changed.append("direction")
+
+    if "sort_order" in fields:
+        reason.sort_order = fields["sort_order"]
+        changed.append("sort_order")
+
+    if "is_active" in fields:
+        reason.is_active = bool(fields["is_active"])
+        changed.append("is_active")
+
+    if changed:
+        reason.save(update_fields=[*changed, "updated_at"])
+    return reason
 
 
 # --- boxes ------------------------------------------------------------------
@@ -630,6 +727,7 @@ __all__ = [
     "cashbox_positions",
     "close_cashbox",
     "create_cashbox",
+    "create_reason",
     "opening_balance",
     "reason_totals",
     "record_entry",
@@ -637,8 +735,10 @@ __all__ = [
     "record_income",
     "reopen_cashbox",
     "reverse_entry",
+    "seed_reasons",
     "set_opening_balance",
     "statement",
     "team_balances",
     "update_cashbox",
+    "update_reason",
 ]

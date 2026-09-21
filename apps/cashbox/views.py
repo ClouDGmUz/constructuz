@@ -37,7 +37,9 @@ from .serializers import (
     CashboxEntrySerializer,
     CashboxEntryWriteSerializer,
     CashboxPatchSerializer,
+    CashboxReasonPatchSerializer,
     CashboxReasonSerializer,
+    CashboxReasonWriteSerializer,
     CashboxSerializer,
     CashboxStatementSerializer,
     CashboxSummarySerializer,
@@ -79,6 +81,7 @@ def _status_for(exc: CashboxError) -> int:
         "cashbox_closed",
         "cashbox_not_empty",
         "duplicate_name",
+        "duplicate_reason",
     }
     return status.HTTP_409_CONFLICT if exc.code in conflicts else status.HTTP_400_BAD_REQUEST
 
@@ -124,45 +127,6 @@ class CashboxViewSet(TeamScopedViewSet):
     )
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
-
-    @extend_schema(
-        parameters=[
-            OpenApiParameter(
-                name="direction",
-                description=(
-                    "Narrow to the reasons money may move this way under: "
-                    "`in` or `out`. Reasons that run both ways are in both "
-                    "answers. Omit for the whole catalogue."
-                ),
-                required=False,
-                type=str,
-                enum=["in", "out"],
-            )
-        ],
-        responses={200: CashboxReasonSerializer(many=True)},
-        description=(
-            "This team's reasons catalogue, for a movement form. System reasons "
-            "such as the opening balance are never offered: the code picks those "
-            "itself."
-        ),
-    )
-    @action(detail=False, methods=["get"])
-    def reasons(self, request, team_pk=None):
-        self.required_capability = CASHBOX_VIEW
-        catalogue = CashboxReason.objects.for_team(self.get_team()).pickable()
-
-        # `in` and `out` are the two buttons on the form; the kind they post is
-        # what a reason's direction is actually matched against, so the filter
-        # is expressed in kinds rather than repeating the mapping here.
-        direction = request.query_params.get("direction")
-        if direction == "in":
-            catalogue = catalogue.for_kind(CashboxEntryKind.INCOME)
-        elif direction == "out":
-            catalogue = catalogue.for_kind(CashboxEntryKind.EXPENSE)
-
-        return Response(
-            CashboxReasonSerializer(catalogue.order_by("sort_order", "name"), many=True).data
-        )
 
     @extend_schema(request=CashboxWriteSerializer, responses={201: CashboxSerializer})
     def create(self, request, *args, **kwargs):
@@ -280,6 +244,128 @@ class CashboxViewSet(TeamScopedViewSet):
             .first()
         )
         return CashboxSerializer(annotated, context=self.get_serializer_context()).data
+
+
+@extend_schema(tags=["cashbox"])
+class CashboxReasonViewSet(TeamScopedViewSet):
+    """A team's reasons catalogue: what its movements may be recorded against.
+
+    Read by the movement form, which asks for one direction at a time, and by
+    the screen that manages the list, which asks for all of it.
+
+    **There is no delete.** ``PROTECT`` on the entry's side refuses to remove a
+    reason any row has ever quoted, so a delete endpoint would work on a reason
+    nobody used and fail on every reason that mattered. Retiring one —
+    ``is_active: false`` — takes it out of the pickers and leaves the history
+    that quotes it readable, which is the same shape as closing a box rather
+    than deleting it.
+
+    System rows are never listed and never editable: the code posts them, and a
+    person who could rename one could move the opening balance into a bucket of
+    their own.
+    """
+
+    serializer_class = CashboxReasonSerializer
+    capability_map = CASH_CAPABILITIES
+    paywall_methods = CASH_PAYWALL
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    # A bare list, not a page. A catalogue is a dozen or so rows and its first
+    # caller is a picker on a form: a movement form that had to fetch page two
+    # to offer "Utilities" would be a worse form for no gain.
+    pagination_class = None
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return CashboxReason.objects.none()
+
+        catalogue = CashboxReason.objects.for_team(self.get_team()).filter(is_system=False)
+
+        # A detail lookup finds a retired row: the endpoint that brings one
+        # back has to be able to reach it.
+        if self.action != "list":
+            return catalogue
+
+        if not _truthy(self.request.query_params.get("include_retired")):
+            catalogue = catalogue.active()
+
+        # `in` and `out` are the two buttons on the movement form; the kind
+        # each posts is what a direction is actually matched against, so the
+        # filter is expressed in kinds rather than repeating the mapping.
+        direction = self.request.query_params.get("direction")
+        if direction == "in":
+            catalogue = catalogue.for_kind(CashboxEntryKind.INCOME)
+        elif direction == "out":
+            catalogue = catalogue.for_kind(CashboxEntryKind.EXPENSE)
+
+        return catalogue.order_by("sort_order", "name")
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="direction",
+                description=(
+                    "Narrow to the reasons money may move this way under: `in` "
+                    "or `out`. Reasons that run both ways are in both answers. "
+                    "Omit for the whole catalogue."
+                ),
+                required=False,
+                type=str,
+                enum=["in", "out"],
+            ),
+            OpenApiParameter(
+                name="include_retired",
+                description="Include reasons taken out of use. Off by default.",
+                required=False,
+                type=bool,
+            ),
+        ],
+        responses={200: CashboxReasonSerializer(many=True)},
+        description=(
+            "This team's reasons. System reasons such as the opening balance "
+            "are never offered: the code picks those itself."
+        ),
+    )
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
+
+    @extend_schema(
+        request=CashboxReasonWriteSerializer,
+        responses={201: CashboxReasonSerializer},
+        description=(
+            "Add a reason. The code is derived from the name unless one is "
+            "given, and a name this team already uses is a 409."
+        ),
+    )
+    def create(self, request, *args, **kwargs):
+        team = self.get_team()
+        serializer = CashboxReasonWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            reason = cashbox_service.create_reason(team=team, **serializer.validated_data)
+        except CashboxError as exc:
+            return _error(exc, _status_for(exc))
+        return Response(CashboxReasonSerializer(reason).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        request=CashboxReasonPatchSerializer,
+        responses={200: CashboxReasonSerializer},
+        description=(
+            "Rename, redirect, reorder or retire one reason. The code cannot "
+            "be changed: rows already quote it and a report groups by it."
+        ),
+    )
+    def partial_update(self, request, *args, **kwargs):
+        reason = self.get_object()
+        serializer = CashboxReasonPatchSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            reason = cashbox_service.update_reason(reason=reason, **serializer.validated_data)
+        except CashboxError as exc:
+            return _error(exc, _status_for(exc))
+        return Response(CashboxReasonSerializer(reason).data)
 
 
 @extend_schema(tags=["cashbox"])
