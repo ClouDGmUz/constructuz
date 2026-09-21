@@ -29,6 +29,7 @@ from apps.cashbox.models import (
 from apps.cashbox.services import (
     CashboxError,
     balance,
+    balance_series,
     bank_client_payment,
     cashbox_positions,
     close_cashbox,
@@ -795,6 +796,89 @@ def test_a_reason_report_is_per_currency(team, box, usd_box):
     assert usd["outgoing"] == Money(USD_2K, "USD")
 
 
+# --- the shape of it over time ----------------------------------------------
+
+
+def test_a_series_buckets_by_month_and_carries_the_running_balance(team, box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 1, 10))
+    record_expense(cashbox=box, amount=UZS_800K, reason="fuel", occurred_on=date(2026, 2, 5))
+
+    series = balance_series(
+        team, currency="UZS", since=date(2026, 1, 1), until=date(2026, 2, 28), interval="month"
+    )
+
+    assert series["opening"] == 0
+    assert [b["period"] for b in series["buckets"]] == ["2026-01", "2026-02"]
+    january, february = series["buckets"]
+    assert january["incoming"] == UZS_5M
+    assert january["outgoing"] == 0
+    assert january["balance"] == UZS_5M
+    assert february["outgoing"] == UZS_800K
+    assert february["balance"] == UZS_5M - UZS_800K
+
+
+def test_a_series_fills_the_quiet_buckets(team, box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 1, 10))
+    record_expense(cashbox=box, amount=UZS_800K, reason="fuel", occurred_on=date(2026, 3, 5))
+
+    series = balance_series(team, currency="UZS", interval="month")
+
+    # A month nothing happened in is a flat point, not a gap.
+    assert [b["period"] for b in series["buckets"]] == ["2026-01", "2026-02", "2026-03"]
+    february = series["buckets"][1]
+    assert february["movements"] == 0
+    assert february["balance"] == UZS_5M
+
+
+def test_a_series_opens_where_the_asked_for_range_does(team, box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 1, 10))
+    record_expense(cashbox=box, amount=UZS_800K, reason="fuel", occurred_on=date(2026, 2, 5))
+
+    series = balance_series(team, currency="UZS", since=date(2026, 2, 1), interval="month")
+
+    assert series["opening"] == UZS_5M
+    assert [b["period"] for b in series["buckets"]] == ["2026-02"]
+    assert series["buckets"][0]["balance"] == UZS_5M - UZS_800K
+
+
+def test_a_series_can_be_bucketed_by_day_and_week(team, box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 2, 3))
+    record_expense(cashbox=box, amount=UZS_800K, reason="fuel", occurred_on=date(2026, 2, 9))
+
+    daily = balance_series(
+        team, currency="UZS", since=date(2026, 2, 3), until=date(2026, 2, 9), interval="day"
+    )
+    assert len(daily["buckets"]) == 7
+
+    # The 3rd is a Tuesday and the 9th a Monday, so they are two weeks apart
+    # starting on the Monday before each.
+    weekly = balance_series(
+        team, currency="UZS", since=date(2026, 2, 3), until=date(2026, 2, 9), interval="week"
+    )
+    assert [b["period"] for b in weekly["buckets"]] == ["2026-02-02", "2026-02-09"]
+    assert weekly["buckets"][0]["incoming"] == UZS_5M
+    assert weekly["buckets"][1]["outgoing"] == UZS_800K
+
+
+def test_a_series_is_one_currency_and_can_narrow_to_one_box(team, box, bank_box, usd_box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 2, 3))
+    record_income(cashbox=bank_box, amount=UZS_800K, reason="other", occurred_on=date(2026, 2, 3))
+    record_income(cashbox=usd_box, amount=USD_2K, reason="other", occurred_on=date(2026, 2, 3))
+
+    all_boxes = balance_series(team, currency="UZS", interval="month")
+    assert all_boxes["buckets"][0]["incoming"] == UZS_5M + UZS_800K
+
+    just_bank = balance_series(team, currency="UZS", interval="month", cashbox=bank_box)
+    assert just_bank["buckets"][0]["incoming"] == UZS_800K
+
+
+def test_a_series_refuses_an_unknown_interval(team):
+    with pytest.raises(CashboxError) as excinfo:
+        balance_series(team, currency="UZS", interval="fortnight")
+
+    assert excinfo.value.code == "bad_interval"
+
+
 # --- where the two books meet -----------------------------------------------
 
 
@@ -1003,6 +1087,31 @@ def test_the_reason_report_through_the_api(api_client, team, leader, box):
 
     assert salary["outgoing"] == UZS_800K
     assert salary["incoming"] == 0
+
+
+def test_the_series_through_the_api(api_client, team, leader, box):
+    record_income(cashbox=box, amount=UZS_5M, reason="other", occurred_on=date(2026, 1, 10))
+    url = reverse("cashbox:report-series", kwargs={"team_pk": team.pk})
+
+    data = auth(api_client, leader).get(url, {"currency": "UZS", "interval": "month"}).data
+
+    assert data["currency"] == "UZS"
+    assert data["interval"] == "month"
+    assert data["buckets"][0]["period"] == "2026-01"
+    assert data["buckets"][0]["incoming"] == UZS_5M
+
+
+def test_the_series_refuses_a_bad_interval_through_the_api(api_client, team, leader):
+    url = reverse("cashbox:report-series", kwargs={"team_pk": team.pk})
+    response = auth(api_client, leader).get(url, {"interval": "fortnight"})
+
+    assert response.status_code == 400
+    assert response.data["error"]["code"] == "bad_interval"
+
+
+def test_a_member_cannot_read_the_series(api_client, team, member, box):
+    url = reverse("cashbox:report-series", kwargs={"team_pk": team.pk})
+    assert auth(api_client, member).get(url).status_code == 403
 
 
 def test_closing_a_box_that_still_holds_money_is_a_conflict(api_client, team, leader, box):
