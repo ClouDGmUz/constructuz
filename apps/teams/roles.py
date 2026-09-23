@@ -62,6 +62,17 @@ LEDGER_MANAGE = "ledger.manage"
 CASHBOX_VIEW = "cashbox.view"
 CASHBOX_MANAGE = "cashbox.manage"
 
+# The price list: what this team sells and for how much. A member may read it
+# and may not change it, which is the one place a member is trusted with money
+# figures — and deliberately so. A price list is what the crew quotes from on
+# site; a foreman who cannot see the price of a square metre of plaster will
+# invent one. Setting a price is a different act entirely: it decides what the
+# company earns, so it stays with the leader, like every other decision about
+# money in this system.
+PRODUCT_VIEW = "product.view"
+PRODUCT_MANAGE = "product.manage"
+
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -92,6 +103,8 @@ ALL_CAPABILITIES = frozenset(
         LEDGER_MANAGE,
         CASHBOX_VIEW,
         CASHBOX_MANAGE,
+        PRODUCT_VIEW,
+        PRODUCT_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
@@ -100,9 +113,11 @@ ALL_CAPABILITIES = frozenset(
 
 CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
-    # A member can see the team and who is in it, and keep the client list
-    # up to date. Nothing else.
-    Role.MEMBER: frozenset({TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT}),
+    # A member can see the team and who is in it, keep the client list up to
+    # date, and read the price list they quote from. Nothing else.
+    Role.MEMBER: frozenset(
+        {TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT, PRODUCT_VIEW}
+    ),
 }
 
 
