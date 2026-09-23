@@ -66,13 +66,14 @@ def test_leader_has_every_capability():
     assert role_can(Role.LEADER, "team.delete")
 
 
-def test_member_can_only_view_the_team_and_keep_the_client_list():
+def test_member_can_only_view_the_team_keep_the_clients_and_read_the_prices():
     assert capabilities_for(Role.MEMBER) == {
         "team.view",
         "member.view",
         "client.view",
         "client.create",
         "client.edit",
+        "product.view",
     }
     assert not role_can(Role.MEMBER, "member.add")
     assert not role_can(Role.MEMBER, "team.edit")

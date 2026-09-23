@@ -64,6 +64,10 @@ LOCAL_APPS = [
     # After crm: a cashbox quotes the same currencies a client is billed in,
     # and a banked payment points at the client-ledger row it came from.
     "apps.cashbox",
+    # After crm: a product is priced in the same currencies a client is billed
+    # in. Nothing else depends on it — the price list is read by quotes, never
+    # the other way round.
+    "apps.products",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -227,6 +231,7 @@ SPECTACULAR_SETTINGS = {
         "PaymentMethodEnum": "apps.crm.models.PaymentMethodChoices.choices",
         "CashboxKindEnum": "apps.cashbox.models.CashboxKindChoices.choices",
         "CashboxEntryKindEnum": "apps.cashbox.models.CashboxEntryKindChoices.choices",
+        "ProductUnitEnum": "apps.products.models.ProductUnitChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

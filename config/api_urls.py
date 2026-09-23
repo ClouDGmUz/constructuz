@@ -25,6 +25,9 @@ urlpatterns = [
     # The team's own money: what is in the drawer, the bank and the card. Not
     # client-scoped — a box holds cash from every client and pays out to none.
     path("teams/<uuid:team_pk>/cashboxes/", include("apps.cashbox.urls")),
+    # The team's price list: what it sells and for how much. Not client-scoped
+    # — one catalogue is quoted to every client.
+    path("teams/<uuid:team_pk>/products/", include("apps.products.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),

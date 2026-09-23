@@ -566,6 +566,59 @@ starts where February ended rather than at zero. The reason report gives
 10 000 000 in and paid 10 000 000 out is not the same as one nothing happened
 in, and a single zero would say it was.
 
+## Products: the price list
+
+`apps/products/` is what a team sells and for how much. A `Product` is one
+priced line — a kilogram of cement, a square metre of machine-applied plaster,
+a day of an excavator — with a unit, a price in minor units, and exactly one
+currency. `ProductCategory` groups them, and like `CashboxReason` it is a
+catalogue each team owns rather than a choices list, so a crew that starts
+doing roofing adds a row instead of waiting for a deploy.
+
+**A product is a price list entry, not stock and not money.** Nothing here says
+how many bags are in the yard, and nothing here reaches a balance. Those are
+the cashbox's and the ledger's questions, and both of those books are
+append-only for a reason this module does not share: a price is *meant* to be
+edited, because next month cement costs something else.
+
+### What is enforced
+
+- **A member reads the price list; only a leader sets it.** `product.view` is
+  the one money figure a member is trusted with, and deliberately: a foreman
+  who cannot see what a square metre of plaster costs will invent a number on
+  site. Deciding what the company charges is `product.manage`, which stays with
+  the leader like every other decision about money here.
+- **A price is never negative.** `product_price_not_negative` is a database
+  check; the service answers `negative_price`. Zero is legal — a line given
+  away with a job, or one quoted on request. A discount is a line on a quote,
+  not a product, and a negative row here would quietly subtract from every
+  total built out of this list.
+- **A price is an integer count of minor units**, like every other amount in
+  the system, and a product carries one currency because a price *is* a
+  currency: the same excavator at 1 200 000 UZS a day and at 95 USD a day is
+  two rows, and there is no exchange rate here to turn one into the other.
+- **Nothing is deleted.** `DELETE` archives, `POST .../restore/` brings a line
+  back, and a category any product sits in cannot be removed at all
+  (`PROTECT`) — retire it with `is_active: false` instead. A quote that quoted
+  a row has to stay readable.
+- **A code is stable.** It is derived from the name when a row is created and
+  never editable afterwards: a report groups by it, and a code that moved would
+  silently change what it counted. A name this team already uses is a `409`
+  rather than a `cement_2` nobody can explain.
+- **A category belongs to one team.** The id arrives from a client, so
+  `foreign_category` refuses to file one team's line under another team's
+  heading.
+
+```
+GET  .../products/?search=cement&category=<id>&currency=UZS&price_max=2000000
+GET  .../products/?archived=true          # the other side of the archive line
+GET  .../products/categories/             # a bare list, with a count per group
+```
+
+The list hides archived lines unless `archived=true` asks for them, and the
+categories come back unpaginated: a picker on a product form should not have to
+fetch page two to offer "Roofing".
+
 ## Payment reminders
 
 `apps/crm/reminders.py` texts a client before and after an instalment falls
@@ -839,8 +892,9 @@ apps/
   crm/              # Client, contacts, notes; schedules + the money ledger
                     #   me_views.py: the dashboard's cross-team reads
   cashbox/          # the team's own cash: boxes, movements in and out
+  products/         # the price list: what the team sells and for how much
   ops/              # the staff-only operator console
-tests/              # 583 tests
+tests/              # 676 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -950,6 +1004,11 @@ python manage.py tg_poll
 | POST | `/api/v1/teams/<id>/cashboxes/reasons/` | cashbox | Add a reason; the code comes from the name |
 | PATCH | `/api/v1/teams/<id>/cashboxes/reasons/<id>/` | cashbox | Rename, redirect, reorder or retire one |
 | GET | `/api/v1/teams/<id>/cashboxes/report/` | cashbox | What the money went on, by reason, in one currency |
+| GET/POST | `/api/v1/teams/<id>/products/` | member/leader | The price list · add a line |
+| GET/PATCH/DELETE | `/api/v1/teams/<id>/products/<id>/` | member/leader | Read · reprice or rename · archive |
+| POST | `/api/v1/teams/<id>/products/<id>/restore/` | leader | Bring an archived line back |
+| GET/POST | `/api/v1/teams/<id>/products/categories/` | member/leader | This team's groupings · add one |
+| PATCH | `/api/v1/teams/<id>/products/categories/<id>/` | leader | Rename, reorder or retire one |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
