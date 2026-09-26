@@ -637,17 +637,20 @@ def statement(client: Client, currency: str, *, since: date | None = None) -> li
     return rows
 
 
-def schedule_progress(schedule: PaymentSchedule, *, today: date | None = None) -> list[dict]:
-    """Each instalment with what has been paid against it, in two queries."""
+def schedule_progress(
+    schedule: PaymentSchedule, *, today: date | None = None, allocations: dict | None = None
+) -> list[dict]:
+    """Each instalment with what has been paid against it, in two queries.
+
+    ``allocations`` — instalment id to the signed sum of what was settled
+    against it — lets a caller reading many schedules fetch them all in one
+    query (see :func:`_allocations`) rather than one per schedule.
+    """
     today = today or timezone.localdate()
     currency = schedule.currency
 
-    allocations = dict(
-        LedgerEntry.objects.filter(installment__schedule=schedule)
-        .exclude(kind=LedgerEntryKind.CHARGE)
-        .values_list("installment_id")
-        .annotate(total=Sum("amount"))
-    )
+    if allocations is None:
+        allocations = _allocations(LedgerEntry.objects.filter(installment__schedule=schedule))
 
     rows = []
     for installment in schedule.installments.all():
@@ -723,11 +726,20 @@ def client_summary(client: Client, *, today: date | None = None) -> dict:
             bucket["paid"] = Money(-(row["total"] or 0), row["currency"])
 
     schedules = client.schedules.filter(cancelled_at__isnull=True)
+    # One query for what was settled against every live schedule, instead of
+    # one per schedule: a client on a long contract collects a schedule per
+    # phase, and the balance screen should not get slower with each.
+    allocations = _allocations(
+        LedgerEntry.objects.filter(
+            installment__schedule__client=client,
+            installment__schedule__cancelled_at__isnull=True,
+        )
+    )
     for schedule in schedules.prefetch_related("installments"):
         bucket = summary.get(schedule.currency)
         if bucket is None:
             continue
-        for row in schedule_progress(schedule, today=today):
+        for row in schedule_progress(schedule, today=today, allocations=allocations):
             installment = row["installment"]
             if installment.is_cancelled:
                 continue
@@ -746,6 +758,20 @@ def client_summary(client: Client, *, today: date | None = None) -> dict:
 
 
 # --- helpers ---------------------------------------------------------------
+
+
+def _allocations(entries) -> dict:
+    """Instalment id to the signed sum settled against it, charges left out.
+
+    The charge is the instalment itself arriving on the ledger; everything
+    else naming an instalment — payments, credits, their reversals — is what
+    was done about it.
+    """
+    return dict(
+        entries.exclude(kind=LedgerEntryKind.CHARGE)
+        .values_list("installment_id")
+        .annotate(total=Sum("amount"))
+    )
 
 
 def _assert_open(schedule: PaymentSchedule) -> None:
