@@ -23,19 +23,22 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 
 from apps.cashbox.models import Cashbox
 from apps.crm.models import Currency
+from apps.products.models import Product
 from apps.teams.roles import (
     CASHBOX_MANAGE,
     PAYABLE_MANAGE,
     PAYABLE_VIEW,
+    STOCK_MANAGE,
     SUPPLIER_MANAGE,
     SUPPLIER_VIEW,
 )
 from apps.teams.viewsets import TeamScopedViewSet
+from apps.warehouse.models import Warehouse
 
 from . import ledger as payables
 from . import services as supplier_service
@@ -75,7 +78,10 @@ CONFLICTS = frozenset(
         "already_reversed",
         "cashbox_closed",
         "duplicate_phone",
+        # Returning goods, or reversing a purchase, that the yard no longer holds.
+        "insufficient_stock",
         "not_archived",
+        "warehouse_archived",
     }
 )
 
@@ -307,9 +313,9 @@ class SupplierEntryViewSet(TeamScopedViewSet):
         return (
             SupplierEntry.objects.for_supplier(self.get_supplier())
             # Reverse OneToOnes and the box's name, read on every row.
-            .select_related("created_by", "reversal", "cashbox_entry__cashbox").order_by(
-                "-occurred_on", "-created_at"
-            )
+            .select_related("created_by", "reversal", "cashbox_entry__cashbox")
+            .prefetch_related("stock_movements__product", "stock_movements__warehouse")
+            .order_by("-occurred_on", "-created_at")
         )
 
     @extend_schema(
@@ -319,7 +325,9 @@ class SupplierEntryViewSet(TeamScopedViewSet):
             "Record a purchase, payment or return. `amount` is always positive; "
             "`kind` decides which way the debt goes. A payment naming "
             "`cashbox_id` also takes the money out of that box, under "
-            "`cashbox_reason`, in the same transaction."
+            "`cashbox_reason`, in the same transaction. A purchase or a return "
+            "may list its goods in `lines` with a `warehouse_id`: the amount is "
+            "then their total, and the stock moves in the same transaction."
         ),
     )
     def create(self, request, *args, **kwargs):
@@ -329,10 +337,17 @@ class SupplierEntryViewSet(TeamScopedViewSet):
 
         data = dict(serializer.validated_data)
         cashbox = self._cashbox(supplier.team, data.pop("cashbox_id", None))
+        warehouse = self._warehouse(supplier.team, data.pop("warehouse_id", None))
+        lines = self._lines(supplier.team, data.pop("lines", None))
 
         try:
             entry = payables.record_entry(
-                supplier=supplier, actor=request.user, cashbox=cashbox, **data
+                supplier=supplier,
+                actor=request.user,
+                cashbox=cashbox,
+                warehouse=warehouse,
+                lines=lines,
+                **data,
             )
         except SupplierError as exc:
             return _error(exc)
@@ -376,8 +391,45 @@ class SupplierEntryViewSet(TeamScopedViewSet):
             raise PermissionDenied("Your role on this team does not allow moving cash.")
         return cashbox
 
+    def _warehouse(self, team, warehouse_id):
+        """A warehouse of this team, which the caller may move goods through, or none.
+
+        Stock is its own capability for the same reason cash is: today every
+        role that records a debt may also move goods, and the check is what
+        keeps a future bookkeeper role from filling a yard on paper.
+        """
+        if warehouse_id is None:
+            return None
+        warehouse = get_object_or_404(Warehouse.objects.for_team(team), pk=warehouse_id)
+        membership = team.membership_for(self.request.user)
+        if membership is None or not membership.can(STOCK_MANAGE):
+            raise PermissionDenied("Your role on this team does not allow moving stock.")
+        return warehouse
+
+    def _lines(self, team, lines):
+        """The invoice's lines with their products looked up in one query.
+
+        A product id from another team is a 404 like any other foreign id.
+        """
+        if not lines:
+            return None
+        products = Product.objects.for_team(team).in_bulk({line["product_id"] for line in lines})
+        missing = {line["product_id"] for line in lines} - set(products)
+        if missing:
+            raise NotFound("No such product on this team.")
+        return [
+            {
+                "product": products[line["product_id"]],
+                "quantity": line["quantity"],
+                "unit_price": line["unit_price"],
+            }
+            for line in lines
+        ]
+
     def _read(self, entry: SupplierEntry) -> dict:
-        fresh = SupplierEntry.objects.select_related("created_by", "cashbox_entry__cashbox").get(
-            pk=entry.pk
+        fresh = (
+            SupplierEntry.objects.select_related("created_by", "cashbox_entry__cashbox")
+            .prefetch_related("stock_movements__product", "stock_movements__warehouse")
+            .get(pk=entry.pk)
         )
         return SupplierEntrySerializer(fresh, context=self.get_serializer_context()).data

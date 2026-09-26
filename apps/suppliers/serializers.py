@@ -8,6 +8,8 @@ what ``90 123 45 67`` is.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -108,11 +110,43 @@ class SupplierPatchSerializer(serializers.Serializer):
 # --- the payables book ------------------------------------------------------
 
 
+class SupplierEntryLineSerializer(serializers.Serializer):
+    """One product on an invoice, as the statement shows it."""
+
+    product = serializers.SerializerMethodField()
+    warehouse = serializers.SerializerMethodField()
+    # Signed like the stock book: a return's lines are negative.
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3)
+    unit_price = MinorUnitsField(allow_null=True)
+    cost = MinorUnitsField(allow_null=True)
+
+    @extend_schema_field(
+        {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "unit": {"type": "string"},
+            },
+        }
+    )
+    def get_product(self, obj) -> dict:
+        return {"id": str(obj.product_id), "name": obj.product.name, "unit": obj.product.unit}
+
+    @extend_schema_field(
+        {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}
+    )
+    def get_warehouse(self, obj) -> dict:
+        return {"id": str(obj.warehouse_id), "name": obj.warehouse.name}
+
+
 class SupplierEntrySerializer(serializers.ModelSerializer):
     amount_display = serializers.CharField(source="display_amount", read_only=True)
     created_by = UserSerializer(read_only=True)
     is_reversed = serializers.BooleanField(read_only=True)
     cashbox = serializers.SerializerMethodField()
+    # The goods an invoice listed, empty for one that was an amount alone.
+    lines = SupplierEntryLineSerializer(source="stock_movements", many=True, read_only=True)
 
     class Meta:
         model = SupplierEntry
@@ -129,6 +163,7 @@ class SupplierEntrySerializer(serializers.ModelSerializer):
             "description",
             "reference",
             "cashbox",
+            "lines",
             "reverses",
             "reversal_reason",
             "is_reversed",
@@ -152,8 +187,28 @@ class SupplierEntrySerializer(serializers.ModelSerializer):
         return {"id": str(box.pk), "name": box.name}
 
 
+class SupplierEntryLineWriteSerializer(serializers.Serializer):
+    """One product on an invoice: how much, and what one unit cost."""
+
+    product_id = serializers.UUIDField()
+    quantity = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        min_value=Decimal("0.001"),
+        help_text="How many of the product's unit. Up to three decimal places.",
+    )
+    unit_price = serializers.IntegerField(
+        min_value=0, help_text="What one unit cost, in minor units of the entry's currency."
+    )
+
+
 class SupplierEntryWriteSerializer(serializers.Serializer):
-    """Record a purchase, payment or return. ``amount`` is positive."""
+    """Record a purchase, payment or return. ``amount`` is positive.
+
+    A purchase or a return may list its goods in ``lines`` instead, with the
+    ``warehouse_id`` they arrive in or leave from; the amount is then their
+    total, and may be left out.
+    """
 
     kind = serializers.ChoiceField(
         # A reversal is never typed in; it is posted against an existing row.
@@ -163,13 +218,19 @@ class SupplierEntryWriteSerializer(serializers.Serializer):
             if choice != SupplierEntryKind.REVERSAL
         ],
     )
-    amount = AmountField()
+    amount = AmountField(required=False)
     currency = serializers.ChoiceField(choices=Currency.choices, default=Currency.UZS)
     occurred_on = serializers.DateField(
         required=False, help_text="The day it happened. Defaults to today."
     )
     description = serializers.CharField(max_length=255, required=False, allow_blank=True)
     reference = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    warehouse_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="With `lines`: the warehouse the goods arrive in or leave from.",
+    )
+    lines = SupplierEntryLineWriteSerializer(many=True, required=False)
     cashbox_id = serializers.UUIDField(
         required=False,
         allow_null=True,
@@ -181,6 +242,13 @@ class SupplierEntryWriteSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="With `cashbox_id`: the team's reason code the expense is filed under.",
     )
+
+    def validate(self, attrs):
+        if attrs.get("amount") is None and not attrs.get("lines"):
+            raise serializers.ValidationError(
+                {"amount": "Give an amount, or list the goods and let them add up."}
+            )
+        return attrs
 
 
 class ReverseSupplierEntrySerializer(serializers.Serializer):

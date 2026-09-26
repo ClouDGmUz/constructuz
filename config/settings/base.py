@@ -71,6 +71,9 @@ LOCAL_APPS = [
     # Who a team buys from, and what it owes them. After cashbox: a payment to a
     # supplier can leave through a box, and the link is held on this side.
     "apps.suppliers",
+    # Where goods sit and how many. After suppliers: a purchase line names the
+    # payables row it arrived on, and the link is held on this side.
+    "apps.warehouse",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -236,6 +239,7 @@ SPECTACULAR_SETTINGS = {
         "CashboxEntryKindEnum": "apps.cashbox.models.CashboxEntryKindChoices.choices",
         "ProductUnitEnum": "apps.products.models.ProductUnitChoices.choices",
         "SupplierEntryKindEnum": "apps.suppliers.models.SupplierEntryKindChoices.choices",
+        "StockMovementKindEnum": "apps.warehouse.models.StockMovementKindChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

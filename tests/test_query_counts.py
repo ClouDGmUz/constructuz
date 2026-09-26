@@ -37,11 +37,15 @@ from apps.cashbox.services import (
 from apps.crm.ledger import record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
+from apps.products.services import create_product
 from apps.sms.models import SmsMessage
 from apps.suppliers.ledger import record_entry as record_supplier_entry
 from apps.suppliers.services import create_supplier
 from apps.teams.roles import Role
 from apps.teams.services import add_member_by_phone, create_team
+from apps.warehouse.services import create_warehouse
+from apps.warehouse.stock import adjust as stock_adjust
+from apps.warehouse.stock import transfer as stock_transfer
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
@@ -253,6 +257,77 @@ def test_a_suppliers_book_does_not_query_per_entry(api_client, team, leader):
     assert_flat(
         auth(api_client, leader),
         reverse("suppliers:entry-list", kwargs={"team_pk": team.pk, "supplier_pk": supplier.pk}),
+        seed,
+    )
+
+
+def test_a_suppliers_invoice_lines_are_not_queried_per_entry(api_client, team, leader):
+    """Each invoice lists its goods and where they went, prefetched with the page."""
+    supplier = create_supplier(team=team, actor=leader, name="Qurilish Mollari")
+    yard = create_warehouse(team=team, actor=leader, name="Main yard")
+    cement = create_product(team=team, actor=leader, name="Cement M400", unit="piece", price=0)
+
+    def seed(n):
+        for _ in range(n):
+            record_supplier_entry(
+                supplier=supplier,
+                kind="purchase",
+                currency="UZS",
+                warehouse=yard,
+                lines=[{"product": cement, "quantity": 2, "unit_price": 1000}],
+                actor=leader,
+            )
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("suppliers:entry-list", kwargs={"team_pk": team.pk, "supplier_pk": supplier.pk}),
+        seed,
+    )
+
+
+def test_the_stock_book_does_not_query_per_movement(api_client, team, leader):
+    """Each row names its warehouse, product, supplier and transfer partner, all joined."""
+    supplier = create_supplier(team=team, actor=leader, name="Qurilish Mollari")
+    yard = create_warehouse(team=team, actor=leader, name="Main yard")
+    site = create_warehouse(team=team, actor=leader, name="Site")
+    cement = create_product(team=team, actor=leader, name="Cement M400", unit="piece", price=0)
+
+    def seed(n):
+        for _ in range(n):
+            record_supplier_entry(
+                supplier=supplier,
+                kind="purchase",
+                currency="UZS",
+                warehouse=yard,
+                lines=[{"product": cement, "quantity": 2, "unit_price": 1000}],
+                actor=leader,
+            )
+            stock_transfer(source=yard, destination=site, product=cement, quantity=1)
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("warehouse:movement-list", kwargs={"team_pk": team.pk}),
+        seed,
+    )
+
+
+def test_the_team_stock_does_not_query_per_product(api_client, team, leader):
+    """Counts are one grouped query, whatever the number of products and places."""
+    yard = create_warehouse(team=team, actor=leader, name="Main yard")
+    site = create_warehouse(team=team, actor=leader, name="Site")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            product = create_product(
+                team=team, actor=leader, name=f"Material {next(counter)}", unit="kg", price=0
+            )
+            stock_adjust(warehouse=yard, product=product, counted=5)
+            stock_adjust(warehouse=site, product=product, counted=3)
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("warehouse:team-stock", kwargs={"team_pk": team.pk}),
         seed,
     )
 

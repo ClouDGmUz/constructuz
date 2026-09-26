@@ -30,6 +30,8 @@ urlpatterns = [
     path("teams/<uuid:team_pk>/products/", include("apps.products.urls")),
     # Who the team buys from. A directory, not a book: no amounts live here.
     path("teams/<uuid:team_pk>/suppliers/", include("apps.suppliers.urls")),
+    # Where the team keeps what it bought, and how much is there.
+    path("teams/<uuid:team_pk>/warehouses/", include("apps.warehouse.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),
