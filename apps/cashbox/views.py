@@ -80,6 +80,7 @@ def _status_for(exc: CashboxError) -> int:
         "already_reversal",
         "already_reversed",
         "cashbox_closed",
+        "reverse_at_source",
         "cashbox_not_empty",
         "duplicate_name",
         "duplicate_reason",
@@ -399,9 +400,9 @@ class CashboxEntryViewSet(TeamScopedViewSet):
             # `reversal` is a reverse OneToOne `is_reversed` reads on every
             # row; without the join the page costs one query per movement.
             # `reason` is read for its code and name on every row too.
-            .select_related("created_by", "cashbox", "reason", "reversal").order_by(
-                "-occurred_on", "-created_at"
-            )
+            .select_related(
+                "created_by", "cashbox", "reason", "reversal", "supplier_entry"
+            ).order_by("-occurred_on", "-created_at")
         )
 
     @extend_schema(

@@ -38,6 +38,7 @@ from apps.crm.ledger import record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
 from apps.sms.models import SmsMessage
+from apps.suppliers.ledger import record_entry as record_supplier_entry
 from apps.suppliers.services import create_supplier
 from apps.teams.roles import Role
 from apps.teams.services import add_member_by_phone, create_team
@@ -227,6 +228,31 @@ def test_the_supplier_list_does_not_query_per_supplier(api_client, team, leader)
     assert_flat(
         auth(api_client, leader),
         reverse("suppliers:supplier-list", kwargs={"team_pk": team.pk}),
+        seed,
+    )
+
+
+def test_a_suppliers_book_does_not_query_per_entry(api_client, team, leader):
+    """Each row names its author, its reversal and the box it left, all joined."""
+    supplier = create_supplier(team=team, actor=leader, name="Qum karyeri")
+    box = create_cashbox(team=team, actor=leader, name="Drawer")
+    record_income(cashbox=box, amount=10**12, reason="sales", actor=leader)
+
+    def seed(n):
+        for _ in range(n):
+            record_supplier_entry(
+                supplier=supplier,
+                kind="payment",
+                amount=1000,
+                currency="UZS",
+                cashbox=box,
+                cashbox_reason="materials",
+                actor=leader,
+            )
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("suppliers:entry-list", kwargs={"team_pk": team.pk, "supplier_pk": supplier.pk}),
         seed,
     )
 

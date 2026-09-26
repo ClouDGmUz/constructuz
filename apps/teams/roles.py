@@ -80,6 +80,13 @@ PRODUCT_MANAGE = "product.manage"
 SUPPLIER_VIEW = "supplier.view"
 SUPPLIER_MANAGE = "supplier.manage"
 
+# What the team owes its suppliers: purchases on credit, payments, returns.
+# Leader only, like the client ledger and the cashbox — it is the company's
+# debt, and a member who could post a payment could clear a debt on paper. A
+# member still sees who the suppliers are; the balances are left off for them.
+PAYABLE_VIEW = "payable.view"
+PAYABLE_MANAGE = "payable.manage"
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -114,6 +121,8 @@ ALL_CAPABILITIES = frozenset(
         PRODUCT_MANAGE,
         SUPPLIER_VIEW,
         SUPPLIER_MANAGE,
+        PAYABLE_VIEW,
+        PAYABLE_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
