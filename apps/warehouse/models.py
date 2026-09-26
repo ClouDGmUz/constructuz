@@ -32,7 +32,7 @@ from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from apps.core.models import BaseModel
+from apps.core.models import AppendOnlyModel, AppendOnlyQuerySet, BaseModel
 from apps.crm.models import Currency
 
 
@@ -128,7 +128,11 @@ QUANTITY_PLACES = 3
 QUANTITY_STEP = Decimal("0.001")
 
 
-class StockMovementQuerySet(models.QuerySet):
+class StockMovementImmutable(Exception):
+    """Raised when something tries to rewrite history."""
+
+
+class StockMovementQuerySet(AppendOnlyQuerySet):
     def for_team(self, team):
         return self.filter(warehouse__team=team)
 
@@ -136,13 +140,15 @@ class StockMovementQuerySet(models.QuerySet):
         return self.filter(warehouse=warehouse)
 
 
-class StockMovement(BaseModel):
+class StockMovement(AppendOnlyModel, BaseModel):
     """One change in how much of one product sits in one warehouse. Append-only.
 
     Rows are never edited and never deleted — :meth:`save` refuses the second
     write, and no endpoint offers one. A mistake is corrected by posting a
     reversal, so the history says what happened *and* what was done about it.
     """
+
+    immutable_error = StockMovementImmutable
 
     warehouse = models.ForeignKey(Warehouse, related_name="movements", on_delete=models.CASCADE)
     # PROTECT: a product is archived, never deleted, and a movement of goods
@@ -280,10 +286,6 @@ class StockMovement(BaseModel):
     @property
     def is_reversed(self) -> bool:
         return hasattr(self, "reversal")
-
-
-class StockMovementImmutable(Exception):
-    """Raised when something tries to rewrite history."""
 
 
 # A module-level name so the generated client's enum can be pinned in
