@@ -34,7 +34,7 @@ from apps.cashbox.services import (
     record_expense,
     record_income,
 )
-from apps.crm.ledger import record_payment
+from apps.crm.ledger import add_installment, create_schedule, record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
 from apps.products.services import create_product
@@ -484,4 +484,35 @@ def test_the_calendar_does_not_query_per_instalment(api_client, team, leader):
         reverse("my-calendar"),
         seed,
         params={"days": "400"},
+    )
+
+
+def test_a_client_balance_does_not_query_per_schedule(api_client, team, leader):
+    """A long contract collects a schedule per phase; the balance must not slow with each."""
+    client_obj = create_client(team=team, actor=leader, name="Nurafshon Qurilish")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            index = next(counter)
+            start = date(2026, 1, 1) + timedelta(days=40 * index)
+            schedule = create_schedule(
+                client=client_obj, actor=leader, starts_on=start, ends_on=start
+            )
+            installment = add_installment(schedule=schedule, due_on=start, amount=UZS_1M)
+            # Part-paid, so every schedule has allocations to find.
+            record_payment(
+                client=client_obj,
+                amount=UZS_1M // 2,
+                currency="UZS",
+                installment=installment,
+                actor=leader,
+            )
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("crm:client-balance", kwargs={"team_pk": team.pk, "client_pk": client_obj.pk}),
+        seed,
+        first=1,
+        then=5,
     )
