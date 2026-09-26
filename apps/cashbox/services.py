@@ -457,8 +457,13 @@ def reverse_entry(
     event; undoing only the cash would leave the debt marked paid with the
     money back in the drawer. A banked *client* payment has no such guard,
     because banking it was a separate act from receiving it.
+
+    A closed box is refused, whoever the caller: it was closed at zero, and a
+    reversal landing in it afterwards is money in a drawer nobody can post
+    against. Reopen it, reverse, and move the money out again.
     """
-    locked = CashboxEntry.objects.select_for_update().get(pk=entry.pk)
+    locked = CashboxEntry.objects.select_for_update().select_related("cashbox").get(pk=entry.pk)
+    _assert_open(locked.cashbox)
     if locked.kind == CashboxEntryKind.REVERSAL:
         raise CashboxError("A reversal cannot itself be reversed.", code="already_reversal")
     if CashboxEntry.objects.filter(reverses=locked).exists():

@@ -72,6 +72,8 @@ def _status_for(exc: CrmError) -> int:
         "duplicate_due_date",
         "schedule_not_empty",
         "range_excludes_installments",
+        # Reversing a payment banked in a box that has since been closed.
+        "cashbox_closed",
     }
     return status.HTTP_409_CONFLICT if exc.code in conflicts else status.HTTP_400_BAD_REQUEST
 
