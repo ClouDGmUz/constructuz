@@ -442,15 +442,22 @@ def record_entry(
     reference: str = "",
     installment: ScheduledPayment | None = None,
     actor=None,
+    cashbox=None,
 ) -> LedgerEntry:
     """Any non-reversal movement, with ``amount`` always positive.
 
     The sign belongs to the kind, not to whoever is typing. A charge of 500 and
     a payment of 500 are both "500" to the person entering them; which way each
     moves the balance is this function's business.
+
+    A ``cashbox`` is passed through to :func:`record_payment`, and refused for
+    every other kind: a charge or a write-off moves no money into a drawer.
     """
+    if cashbox is not None and kind != LedgerEntryKind.PAYMENT:
+        raise CrmError("Only a payment goes into a cashbox.", code="not_a_payment")
     if kind == LedgerEntryKind.PAYMENT:
         return record_payment(
+            cashbox=cashbox,
             client=client,
             amount=amount,
             currency=currency,

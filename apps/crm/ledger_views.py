@@ -17,14 +17,15 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.billing.permissions import HasActiveSubscription
-from apps.cashbox.models import CashboxEntry
+from apps.cashbox.models import Cashbox, CashboxEntry
 from apps.teams.permissions import HasTeamCapability, IsTeamMember
-from apps.teams.roles import LEDGER_MANAGE, LEDGER_VIEW
+from apps.teams.roles import CASHBOX_MANAGE, LEDGER_MANAGE, LEDGER_VIEW
 
 from . import ledger as ledger_service
 from .models import Client, LedgerEntry, PaymentSchedule, ScheduledPayment
@@ -345,10 +346,15 @@ class LedgerViewSet(ClientChildViewSet):
 
         data = dict(serializer.validated_data)
         installment = self._installment(client, data.pop("installment_id", None))
+        cashbox = self._cashbox(client.team, data.pop("cashbox_id", None))
 
         try:
             entry = ledger_service.record_entry(
-                client=client, actor=request.user, installment=installment, **data
+                client=client,
+                actor=request.user,
+                installment=installment,
+                cashbox=cashbox,
+                **data,
             )
         except CrmError as exc:
             return _error(exc, _status_for(exc))
@@ -381,6 +387,22 @@ class LedgerViewSet(ClientChildViewSet):
         return get_object_or_404(
             ScheduledPayment.objects.filter(schedule__client=client), pk=installment_id
         )
+
+    def _cashbox(self, team, cashbox_id):
+        """A box of this team the caller may put money into, or none.
+
+        Recording that a client paid and filling the drawer are two
+        capabilities, as they are on the cashbox's own `bank-payment`. Every
+        role holding one holds the other today; the check keeps that from
+        being an accident when they part.
+        """
+        if cashbox_id is None:
+            return None
+        cashbox = get_object_or_404(Cashbox.objects.filter(team=team), pk=cashbox_id)
+        membership = team.membership_for(self.request.user)
+        if membership is None or not membership.can(CASHBOX_MANAGE):
+            raise PermissionDenied("Your role on this team does not allow moving cash.")
+        return cashbox
 
 
 class ClientMoneyView(APIView):
