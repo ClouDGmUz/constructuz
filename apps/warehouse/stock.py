@@ -245,6 +245,12 @@ def adjust(
             "The count matches the book already; there is nothing to adjust.",
             code="nothing_to_adjust",
         )
+    if difference > 0:
+        # A surplus is goods arriving in the book, and new goods do not arrive
+        # under a line the team has retired — the same rule a purchase keeps.
+        # A shortfall stays open to an archived product: goods on the shelf
+        # can always be found missing.
+        _check_product(warehouse.team, product, receiving=True)
     if difference < 0:
         # A shortfall is a removal from that day onward, and must leave every
         # later day's count at zero or above, like any other removal.

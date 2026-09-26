@@ -205,6 +205,20 @@ def test_an_archived_product_is_not_bought_again(merchant, yard, cement):
     assert exc.value.code == "product_archived"
 
 
+def test_an_archived_product_is_not_counted_into_the_yard(yard, cement):
+    adjust(warehouse=yard, product=cement, counted=5)
+    archive_product(product=cement)
+
+    # A surplus would be new goods under a retired line.
+    with pytest.raises(StockError) as exc:
+        adjust(warehouse=yard, product=cement, counted=8)
+    assert exc.value.code == "product_archived"
+
+    # A shortfall is still recorded: goods on the shelf can go missing.
+    adjust(warehouse=yard, product=cement, counted=2)
+    assert on_hand(yard, cement) == 2
+
+
 def test_another_teams_warehouse_or_product_is_refused(merchant, other_team, outsider, cement):
     theirs = create_warehouse(team=other_team, actor=outsider, name="Their yard")
     with pytest.raises(SupplierError) as exc:
