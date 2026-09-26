@@ -631,3 +631,51 @@ def test_warehouses_are_locked_in_primary_key_order(yard, site):
 
     sql = ctx.captured_queries[-1]["sql"]
     assert 'ORDER BY "warehouse_warehouse"."id" ASC' in sql
+
+
+# --- backdated movements ----------------------------------------------------
+
+
+def test_a_backdated_write_off_cannot_take_goods_that_had_not_arrived(yard, cement):
+    from datetime import date
+
+    adjust(warehouse=yard, product=cement, counted=10, occurred_on=date(2026, 3, 10))
+
+    # Today's total covers it; the shelf on 1 March did not.
+    with pytest.raises(StockError) as exc:
+        write_off(warehouse=yard, product=cement, quantity=4, occurred_on=date(2026, 3, 1))
+    assert exc.value.code == "insufficient_stock"
+    assert "from 2026-03-01 on" in str(exc.value)
+
+    write_off(warehouse=yard, product=cement, quantity=4, occurred_on=date(2026, 3, 10))
+    assert on_hand(yard, cement) == 6
+
+
+def test_a_backdated_write_off_cannot_empty_a_later_day(yard, site, cement):
+    from datetime import date
+
+    adjust(warehouse=yard, product=cement, counted=10, occurred_on=date(2026, 3, 1))
+    transfer(
+        source=yard, destination=site, product=cement, quantity=8, occurred_on=date(2026, 3, 5)
+    )
+    adjust(warehouse=yard, product=cement, counted=12, occurred_on=date(2026, 3, 9))
+
+    # Ten on the 3rd, but the 5th would drop to -3 and the book would show it.
+    with pytest.raises(StockError) as exc:
+        write_off(warehouse=yard, product=cement, quantity=5, occurred_on=date(2026, 3, 3))
+    assert exc.value.code == "insufficient_stock"
+
+    write_off(warehouse=yard, product=cement, quantity=2, occurred_on=date(2026, 3, 3))
+
+
+def test_a_backdated_stocktake_compares_with_that_day_s_count(yard, cement):
+    from datetime import date
+
+    adjust(warehouse=yard, product=cement, counted=10, occurred_on=date(2026, 3, 1))
+    adjust(warehouse=yard, product=cement, counted=15, occurred_on=date(2026, 3, 10))
+
+    # On 5 March the book said 10; the clipboard said 9. One bag short then,
+    # and every later count one lower.
+    shortfall = adjust(warehouse=yard, product=cement, counted=9, occurred_on=date(2026, 3, 5))
+    assert shortfall.quantity == -1
+    assert on_hand(yard, cement) == 14
