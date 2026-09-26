@@ -333,6 +333,13 @@ def post_due_installments(*, today: date | None = None, team=None) -> list[Ledge
 
     Run from cron (``manage.py crm_post_due``). Safe to run as often as you
     like: an instalment already posted is skipped, not posted twice.
+
+    An archived client is skipped, as the reminder sweep already skips them:
+    charges piling up on a customer nobody sees in the list are debts nobody
+    will chase. Nothing is lost — restoring the client puts its schedules
+    back in reach, and the next run posts everything that came due while it
+    was archived, on its own due date. Posting by hand still works, for a
+    team that archives a client and still bills them.
     """
     today = today or timezone.localdate()
     pending = (
@@ -341,6 +348,7 @@ def post_due_installments(*, today: date | None = None, team=None) -> list[Ledge
             cancelled_at__isnull=True,
             posted_entry__isnull=True,
             schedule__cancelled_at__isnull=True,
+            schedule__client__archived_at__isnull=True,
         )
         .select_related("schedule", "schedule__client")
         .order_by("due_on")

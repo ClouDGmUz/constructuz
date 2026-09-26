@@ -402,6 +402,30 @@ def test_the_sweep_posts_what_is_due_and_skips_the_rest(client_obj, leader):
     assert balances(client_obj)["UZS"].amount == 3_000_000
 
 
+def test_the_sweep_leaves_an_archived_client_until_it_is_restored(schedule, leader, client_obj):
+    from apps.crm.services import archive_client, restore_client
+
+    due = add_installment(schedule=schedule, due_on=date(2026, 3, 1), amount=UZS_15M)
+    archive_client(client=client_obj, actor=leader)
+
+    # Nobody sees this client in the list, so nothing piles up on it.
+    assert post_due_installments(today=date(2026, 4, 1)) == []
+    assert balances(client_obj)["UZS"].amount == 0
+
+    # Brought back, it catches up — on the date the charge fell due.
+    client_obj.refresh_from_db()
+    restore_client(client=client_obj)
+    [charge] = post_due_installments(today=date(2026, 4, 1))
+    assert charge.occurred_on == date(2026, 3, 1)
+    assert charge.installment_id == due.pk
+
+    # Posting by hand ignores the archive: that is a deliberate act.
+    later = add_installment(schedule=schedule, due_on=date(2026, 3, 15), amount=UZS_15M)
+    archive_client(client=client_obj, actor=leader)
+    post_installment(installment=later, actor=leader)
+    assert balances(client_obj)["UZS"].amount == 2 * UZS_15M
+
+
 def test_cancelling_a_schedule_leaves_posted_charges_alone(schedule, leader, client_obj):
     first = add_installment(schedule=schedule, due_on=date(2026, 3, 1), amount=UZS_15M)
     add_installment(schedule=schedule, due_on=date(2026, 4, 1), amount=UZS_15M)
