@@ -619,6 +619,40 @@ The list hides archived lines unless `archived=true` asks for them, and the
 categories come back unpaginated: a picker on a product form should not have to
 fetch page two to offer "Roofing".
 
+## Suppliers
+
+`apps/suppliers/` is who a team buys from: the builders' merchant, the concrete
+plant, the man with the excavator. A `Supplier` is a name plus the ways to
+reach it — contact person, phone, address, a free-text note.
+
+**A supplier is a directory entry, not a book.** No amount lives on it: what a
+team owes a supplier or paid one is not recorded here, and it is not linked to
+the price list, which is what the team *sells*. A contact list that half-tracks
+debt is one nobody trusts about debt. If payables arrive they will be a book of
+their own, append-only like the other two, pointing at these rows.
+
+### What is enforced
+
+- **A member reads the list; only a leader changes it.** `supplier.view` is on
+  the member's side because the foreman on site is the one who rings the
+  merchant when the sand runs out. `supplier.manage` stays with the leader:
+  choosing who the company buys from is a decision about its money.
+- **A phone number is one supplier per team.** Normalised to E.164 like every
+  other number here, and held by the partial unique index
+  `unique_supplier_phone_per_team`, so `93 555 66 77` and `+998935556677` are
+  the same supplier and the second is a `409 duplicate_phone`. A blank phone is
+  allowed and never collides. A name is not unique — two merchants of one name
+  in two districts are two suppliers.
+- **Nothing is deleted.** `DELETE` archives and `POST .../restore/` brings one
+  back. An archived supplier keeps its number, so restoring can never clash.
+- **Reads survive a lapsed licence.** Adding or editing one is behind the
+  paywall; reading and archiving are not.
+
+```
+GET  .../suppliers/?search=anvar           # name, contact, phone, address
+GET  .../suppliers/?archived=true          # the other side of the archive line
+```
+
 ## Payment reminders
 
 `apps/crm/reminders.py` texts a client before and after an instalment falls

@@ -68,6 +68,8 @@ LOCAL_APPS = [
     # in. Nothing else depends on it — the price list is read by quotes, never
     # the other way round.
     "apps.products",
+    # Who a team buys from. Depends on teams only; nothing depends on it yet.
+    "apps.suppliers",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",

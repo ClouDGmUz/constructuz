@@ -38,6 +38,7 @@ from apps.crm.ledger import record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
 from apps.sms.models import SmsMessage
+from apps.suppliers.services import create_supplier
 from apps.teams.roles import Role
 from apps.teams.services import add_member_by_phone, create_team
 
@@ -211,6 +212,21 @@ def test_the_reasons_catalogue_does_not_query_per_reason(api_client, team, leade
     assert_flat(
         auth(api_client, leader),
         reverse("cashbox:reasons", kwargs={"team_pk": team.pk}),
+        seed,
+    )
+
+
+def test_the_supplier_list_does_not_query_per_supplier(api_client, team, leader):
+    """Each row names who added it, which is one join, not one query a row."""
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            create_supplier(team=team, actor=leader, name=f"Supplier {next(counter)}")
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("suppliers:supplier-list", kwargs={"team_pk": team.pk}),
         seed,
     )
 

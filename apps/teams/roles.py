@@ -72,6 +72,13 @@ CASHBOX_MANAGE = "cashbox.manage"
 PRODUCT_VIEW = "product.view"
 PRODUCT_MANAGE = "product.manage"
 
+# Suppliers: who the team buys from. A member may read the list for the same
+# reason they read the price list — the foreman on site is the one who rings
+# the merchant when the sand runs out. Adding, changing or archiving one stays
+# with the leader: choosing who the company buys from is a decision about its
+# money, even though no amount is recorded here.
+SUPPLIER_VIEW = "supplier.view"
+SUPPLIER_MANAGE = "supplier.manage"
 
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
@@ -105,6 +112,8 @@ ALL_CAPABILITIES = frozenset(
         CASHBOX_MANAGE,
         PRODUCT_VIEW,
         PRODUCT_MANAGE,
+        SUPPLIER_VIEW,
+        SUPPLIER_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
@@ -114,9 +123,18 @@ ALL_CAPABILITIES = frozenset(
 CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
     # A member can see the team and who is in it, keep the client list up to
-    # date, and read the price list they quote from. Nothing else.
+    # date, read the price list they quote from, and find the suppliers they
+    # buy from. Nothing else.
     Role.MEMBER: frozenset(
-        {TEAM_VIEW, MEMBER_VIEW, CLIENT_VIEW, CLIENT_CREATE, CLIENT_EDIT, PRODUCT_VIEW}
+        {
+            TEAM_VIEW,
+            MEMBER_VIEW,
+            CLIENT_VIEW,
+            CLIENT_CREATE,
+            CLIENT_EDIT,
+            PRODUCT_VIEW,
+            SUPPLIER_VIEW,
+        }
     ),
 }
 
