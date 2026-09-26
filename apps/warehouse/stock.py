@@ -289,6 +289,11 @@ def reverse_movement(
         rows.insert(0, StockMovement.objects.select_for_update().get(pk=locked.transfer_from_id))
 
     warehouses = _lock([row.warehouse for row in rows])
+    for warehouse in warehouses.values():
+        # An archived yard was archived empty. A reversal putting goods back
+        # into it is cement nobody can see; one taking goods out of it finds
+        # nothing there anyway. Restore it first, either way.
+        _check_warehouse(warehouse.team, warehouse)
     for row in rows:
         # A row that added goods takes them away again when reversed.
         if row.quantity > 0:

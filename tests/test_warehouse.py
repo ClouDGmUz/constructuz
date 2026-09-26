@@ -410,6 +410,46 @@ def test_only_an_empty_warehouse_is_archived(yard, cement):
     adjust(warehouse=yard, product=cement, counted=1)
 
 
+def test_a_reversal_puts_nothing_back_into_an_archived_warehouse(yard, site, cement):
+    adjust(warehouse=yard, product=cement, counted=10)
+    used = write_off(warehouse=yard, product=cement, quantity=10)
+    archive_warehouse(warehouse=yard)
+
+    # Undoing the write-off would leave ten bags in a yard nobody can see.
+    with pytest.raises(StockError) as exc:
+        reverse_movement(movement=used)
+    assert exc.value.code == "warehouse_archived"
+    assert on_hand(yard, cement) == 0
+
+    yard.refresh_from_db()
+    restore_warehouse(warehouse=yard)
+    reverse_movement(movement=used)
+    assert on_hand(yard, cement) == 10
+
+
+def test_a_transfer_into_a_since_archived_warehouse_is_not_undone(yard, site, cement):
+    adjust(warehouse=yard, product=cement, counted=4)
+    departure, arrival = transfer(source=yard, destination=site, product=cement, quantity=4)
+    write_off(warehouse=site, product=cement, quantity=4)
+    archive_warehouse(warehouse=site)
+
+    with pytest.raises(StockError) as exc:
+        reverse_movement(movement=departure)
+    assert exc.value.code == "warehouse_archived"
+    assert on_hand(yard, cement) == 0
+
+
+def test_a_purchase_into_a_since_archived_warehouse_is_not_undone(merchant, yard, cement):
+    purchase = buy(merchant, yard, (cement, 5, BAG))
+    write_off(warehouse=yard, product=cement, quantity=5)
+    archive_warehouse(warehouse=yard)
+
+    with pytest.raises(SupplierError) as exc:
+        reverse_entry(entry=purchase)
+    assert exc.value.code == "warehouse_archived"
+    assert balances(merchant)["UZS"].amount == 5 * BAG
+
+
 # --- over HTTP --------------------------------------------------------------
 
 
