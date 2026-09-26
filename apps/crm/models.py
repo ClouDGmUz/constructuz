@@ -768,6 +768,20 @@ class LedgerEntry(BaseModel):
     def is_reversed(self) -> bool:
         return hasattr(self, "reversal")
 
+    @property
+    def banked_entry(self):
+        """The cashbox row holding this payment now, or ``None``.
+
+        A payment may have been banked, reversed out of a wrong box and banked
+        again, so there can be several rows; only the one not reversed holds
+        the money. Walks ``cashbox_entries`` rather than querying, so a list
+        that prefetched them with their reversals pays nothing per row.
+        """
+        for row in self.cashbox_entries.all():
+            if not row.is_reversed:
+                return row
+        return None
+
 
 class LedgerImmutable(Exception):
     """Raised when something tries to rewrite history."""

@@ -12,7 +12,7 @@ row that can be edited is not a ledger, and the one correction on offer is
 
 from __future__ import annotations
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Prefetch, Q, Sum
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
@@ -22,6 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.billing.permissions import HasActiveSubscription
+from apps.cashbox.models import CashboxEntry
 from apps.teams.permissions import HasTeamCapability, IsTeamMember
 from apps.teams.roles import LEDGER_MANAGE, LEDGER_VIEW
 
@@ -311,12 +312,18 @@ class LedgerViewSet(ClientChildViewSet):
         return (
             LedgerEntry.objects.for_client(self.get_client())
             .select_related("created_by")
-            # Both of these are reverse OneToOnes the serializer reads on every
-            # row — `is_banked` asks whether a cashbox row points at the entry,
-            # `is_reversed` whether a reversal does. Without the joins each row
-            # costs its own query, which is invisible on a page of three and
-            # linear on a page of two hundred.
-            .select_related("cashbox_entry", "reversal")
+            # The serializer reads both on every row — `is_banked` walks the
+            # cashbox rows banking the entry and whether each was reversed,
+            # `is_reversed` whether a reversal points at it. Without these each
+            # row costs its own queries, which is invisible on a page of three
+            # and linear on a page of two hundred.
+            .select_related("reversal")
+            .prefetch_related(
+                Prefetch(
+                    "cashbox_entries",
+                    queryset=CashboxEntry.objects.select_related("reversal"),
+                )
+            )
             .order_by("-occurred_on", "-created_at")
         )
 
