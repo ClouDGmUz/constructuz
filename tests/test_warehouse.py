@@ -679,3 +679,24 @@ def test_a_backdated_stocktake_compares_with_that_day_s_count(yard, cement):
     shortfall = adjust(warehouse=yard, product=cement, counted=9, occurred_on=date(2026, 3, 5))
     assert shortfall.quantity == -1
     assert on_hand(yard, cement) == 14
+
+
+def test_goods_that_cost_nothing_still_arrive_on_their_invoice(merchant, yard, cement):
+    free = buy(merchant, yard, (cement, 3, 0))
+
+    # Three bags in the yard, nothing owed, and the invoice they came on.
+    assert free.amount == 0
+    assert on_hand(yard, cement) == 3
+    assert balances(merchant)["UZS"].amount == 0
+    assert StockMovement.objects.get(supplier_entry=free).cost == 0
+
+    # And they can be sent back the way they came.
+    reverse_entry(entry=free)
+    assert on_hand(yard, cement) == 0
+
+
+def test_an_amount_of_nothing_is_still_refused_without_goods(merchant):
+    for kind in ("purchase", "payment", "return"):
+        with pytest.raises(SupplierError) as exc:
+            record_entry(supplier=merchant, kind=kind, amount=0, currency="UZS")
+        assert exc.value.code == "bad_amount"

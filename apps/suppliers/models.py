@@ -198,13 +198,24 @@ class SupplierEntry(AppendOnlyModel, BaseModel):
             # debt is not a payment, so the row is simply not storable.
             models.CheckConstraint(
                 condition=(
-                    models.Q(kind="purchase", amount__gt=0)
-                    | models.Q(kind__in=["payment", "return"], amount__lt=0)
+                    models.Q(kind="purchase", amount__gte=0)
+                    | models.Q(kind="payment", amount__lt=0)
+                    | models.Q(kind="return", amount__lte=0)
                     | models.Q(kind="reversal")
                 ),
                 name="supplier_sign_matches_kind",
             ),
-            models.CheckConstraint(condition=~models.Q(amount=0), name="supplier_amount_not_zero"),
+            # Zero only where goods can carry it: samples, a warranty
+            # replacement, a bonus bag — an invoice whose lines cost nothing
+            # still brings goods in, and those goods need their invoice. The
+            # service allows zero only when lines are listed; a reversal of
+            # such an invoice is zero too. A payment of nothing is never a
+            # payment.
+            models.CheckConstraint(
+                condition=~models.Q(amount=0)
+                | models.Q(kind__in=["purchase", "return", "reversal"]),
+                name="supplier_amount_not_zero",
+            ),
             # A reversal reverses something; nothing else does.
             models.CheckConstraint(
                 condition=(
