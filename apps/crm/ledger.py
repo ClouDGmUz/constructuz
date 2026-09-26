@@ -526,14 +526,20 @@ def reverse_entry(
     banked = locked.banked_entry
     if banked is not None:
         # Local import, for the reason given in record_payment.
+        from apps.cashbox.services import CashboxError
         from apps.cashbox.services import reverse_entry as reverse_cashbox_entry
 
-        reverse_cashbox_entry(
-            entry=banked,
-            actor=actor,
-            reason=reason or "Client payment reversed",
-            occurred_on=occurred_on,
-        )
+        try:
+            reverse_cashbox_entry(
+                entry=banked,
+                actor=actor,
+                reason=reason or "Client payment reversed",
+                occurred_on=occurred_on,
+            )
+        except CashboxError as exc:
+            # A closed box, most likely. The ledger reversal goes with it, for
+            # the reason given in the docstring.
+            raise CrmError(str(exc), code=exc.code) from exc
 
     return reversal
 

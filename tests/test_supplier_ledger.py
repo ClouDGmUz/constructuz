@@ -321,6 +321,25 @@ def test_the_cash_side_alone_cannot_be_reversed(quarry, drawer):
     assert cashbox_balance(drawer).amount == SAND - PART
 
 
+def test_a_payment_from_a_box_since_closed_is_not_reversed(quarry, drawer, leader):
+    payment = record_entry(
+        supplier=quarry,
+        kind="payment",
+        amount=SAND,
+        currency="UZS",
+        cashbox=drawer,
+        cashbox_reason="materials",
+    )
+    close_cashbox(cashbox=drawer, actor=leader)
+
+    # The box closed at zero, and the money cannot come back into it unseen.
+    with pytest.raises(SupplierError) as exc:
+        reverse_entry(entry=payment, actor=leader)
+    assert exc.value.code == "cashbox_closed"
+    assert owed(quarry) == -SAND
+    assert cashbox_balance(drawer).amount == 0
+
+
 # --- the API ----------------------------------------------------------------
 
 

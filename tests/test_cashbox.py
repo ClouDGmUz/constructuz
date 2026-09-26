@@ -701,6 +701,45 @@ def test_a_closed_box_takes_no_new_rows(box, leader):
     assert exc.value.code == "cashbox_closed"
 
 
+def test_a_closed_box_takes_no_reversal_either(box, leader):
+    income = record_income(cashbox=box, amount=UZS_5M, reason="other")
+    record_expense(cashbox=box, amount=UZS_5M, reason="salary")
+    close_cashbox(cashbox=box, actor=leader)
+
+    # It closed at zero; a reversal now would leave it holding -5M for good.
+    with pytest.raises(CashboxError) as exc:
+        reverse_entry(entry=income, actor=leader)
+    assert exc.value.code == "cashbox_closed"
+    assert balance(box) == Money(0, "UZS")
+
+
+def test_a_payment_banked_in_a_closed_box_is_not_reversed_by_halves(
+    api_client, team, box, client_obj, leader
+):
+    entry = record_payment(
+        client=client_obj, amount=UZS_5M, currency="UZS", actor=leader, cashbox=box
+    )
+    record_expense(cashbox=box, amount=UZS_5M, reason="salary")
+    close_cashbox(cashbox=box, actor=leader)
+
+    url = reverse(
+        "crm:ledger-reverse",
+        kwargs={"team_pk": team.pk, "client_pk": client_obj.pk, "pk": entry.pk},
+    )
+    response = auth(api_client, leader).post(url, {"reason": "Cheque bounced"})
+
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "cashbox_closed"
+    # Neither book moved: the ledger reversal went down with the drawer's.
+    assert not entry.is_reversed
+    assert LedgerEntry.objects.for_client(client_obj).count() == 1
+    assert balance(box) == Money(0, "UZS")
+
+    reopen_cashbox(cashbox=box)
+    reverse_ledger_entry(entry=entry, actor=leader)
+    assert balance(box) == Money(-UZS_5M, "UZS")
+
+
 def test_a_closed_box_can_be_reopened(box, leader):
     close_cashbox(cashbox=box, actor=leader)
     reopen_cashbox(cashbox=box)
