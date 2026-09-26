@@ -1109,6 +1109,42 @@ def test_banking_a_payment_through_the_api(api_client, team, leader, box, client
     assert response.data["source_ledger_entry"] == entry.pk
 
 
+def test_the_client_ledger_banks_a_payment_in_the_same_request(
+    api_client, team, leader, box, client_obj
+):
+    url = reverse("crm:ledger-list", kwargs={"team_pk": team.pk, "client_pk": client_obj.pk})
+    response = auth(api_client, leader).post(
+        url, {"kind": "payment", "amount": UZS_5M, "cashbox_id": str(box.pk)}
+    )
+
+    assert response.status_code == 201, response.data
+    assert response.data["is_banked"] is True
+    assert balance(box) == Money(UZS_5M, "UZS")
+
+
+def test_the_client_ledger_refuses_a_box_it_cannot_bank_into(
+    api_client, team, leader, box, client_obj, other_team, outsider
+):
+    url = reverse("crm:ledger-list", kwargs={"team_pk": team.pk, "client_pk": client_obj.pk})
+    theirs = create_cashbox(team=other_team, actor=outsider, name="Their cash")
+    client = auth(api_client, leader)
+
+    # Another team's box does not exist, as far as this team can tell.
+    response = client.post(url, {"kind": "payment", "amount": "100", "cashbox_id": str(theirs.pk)})
+    assert response.status_code == 404
+
+    # A charge moves no money into a drawer.
+    response = client.post(url, {"kind": "charge", "amount": "100", "cashbox_id": str(box.pk)})
+    assert response.status_code == 400
+
+    # A closed box takes the ledger row down with it: one event, not half.
+    close_cashbox(cashbox=box, actor=leader)
+    response = client.post(url, {"kind": "payment", "amount": "100", "cashbox_id": str(box.pk)})
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "cashbox_closed"
+    assert not LedgerEntry.objects.for_client(client_obj).exists()
+
+
 def test_banking_the_same_payment_twice_is_a_conflict(api_client, team, leader, box, client_obj):
     entry = record_payment(
         client=client_obj, amount=UZS_5M, currency="UZS", actor=leader, cashbox=box

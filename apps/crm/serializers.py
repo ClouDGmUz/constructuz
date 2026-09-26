@@ -470,6 +470,19 @@ class LedgerEntryWriteSerializer(serializers.Serializer):
             "not been posted yet."
         ),
     )
+    cashbox_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "For a payment: the cashbox it went into, banked in the same "
+            "transaction. Needs the cashbox capability as well as the ledger one."
+        ),
+    )
+
+    def validate(self, attrs):
+        if attrs.get("cashbox_id") and attrs.get("kind") != LedgerEntryKind.PAYMENT:
+            raise serializers.ValidationError({"cashbox_id": "Only a payment goes into a cashbox."})
+        return attrs
 
 
 class ReverseEntrySerializer(serializers.Serializer):
