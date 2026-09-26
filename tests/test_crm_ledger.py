@@ -439,6 +439,27 @@ def test_paying_an_unposted_instalment_posts_its_charge_first(schedule, leader, 
     assert installment.is_posted
 
 
+def test_a_payment_racing_the_post_of_its_instalment_still_lands(schedule, leader, client_obj):
+    # The caller read the instalment while it was still a plan...
+    stale = add_installment(schedule=schedule, due_on=date(2026, 3, 1), amount=UZS_15M)
+    # ...and the cron sweep posted it before the payment took the lock.
+    post_installment(installment=ScheduledPayment.objects.get(pk=stale.pk))
+    assert not stale.is_posted
+
+    record_payment(
+        client=client_obj,
+        amount=UZS_15M,
+        currency=Currency.UZS,
+        installment=stale,
+        actor=leader,
+    )
+
+    # One charge, not two, and the payment against it.
+    kinds = sorted(LedgerEntry.objects.filter(client=client_obj).values_list("kind", flat=True))
+    assert kinds == ["charge", "payment"]
+    assert balances(client_obj)["UZS"].amount == 0
+
+
 def test_a_part_payment_leaves_the_rest_outstanding(schedule, leader, client_obj):
     installment = add_installment(schedule=schedule, due_on=date(2026, 3, 1), amount=UZS_15M)
     record_payment(

@@ -397,7 +397,14 @@ def record_payment(
     if installment is not None:
         _assert_installment_matches(client=client, currency=currency, installment=installment)
         if not installment.is_posted:
-            post_installment(installment=installment, actor=actor)
+            try:
+                post_installment(installment=installment, actor=actor)
+            except CrmError as exc:
+                # Posted between our read and the lock — by the cron sweep, or
+                # by a second payment against the same instalment. The charge
+                # is there either way, which is all this step was for.
+                if exc.code != "already_posted":
+                    raise
             installment.refresh_from_db()
 
     entry = _append(
