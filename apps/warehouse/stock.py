@@ -112,7 +112,11 @@ def post_supplier_lines(
     sign = 1 if kind == StockMovementKind.PURCHASE else -1
 
     if sign < 0:
-        _ensure_available(locked, {line.product.pk: line.quantity for line in _merged(lines)})
+        _ensure_available(
+            locked,
+            {line.product.pk: line.quantity for line in _merged(lines)},
+            entry.occurred_on,
+        )
 
     return [
         _append(
@@ -146,8 +150,9 @@ def write_off(
     _check_warehouse(warehouse.team, warehouse)
     _check_product(warehouse.team, product)
     quantity = _validated_quantity(quantity)
+    occurred_on = occurred_on or timezone.localdate()
     locked = _lock([warehouse])[warehouse.pk]
-    _ensure_available(locked, {product.pk: quantity})
+    _ensure_available(locked, {product.pk: quantity}, occurred_on)
     return _append(
         warehouse=locked,
         product=product,
@@ -183,9 +188,10 @@ def transfer(
         raise StockError("Goods move between two different warehouses.", code="same_warehouse")
     _check_product(team, product)
     quantity = _validated_quantity(quantity)
+    occurred_on = occurred_on or timezone.localdate()
 
     locked = _lock([source, destination])
-    _ensure_available(locked[source.pk], {product.pk: quantity})
+    _ensure_available(locked[source.pk], {product.pk: quantity}, occurred_on)
     departure = _append(
         warehouse=locked[source.pk],
         product=product,
@@ -228,13 +234,21 @@ def adjust(
     _check_warehouse(warehouse.team, warehouse)
     _check_product(warehouse.team, product)
     counted = _validated_quantity(counted, allow_zero=True)
+    occurred_on = occurred_on or timezone.localdate()
     locked = _lock([warehouse])[warehouse.pk]
-    difference = counted - on_hand(locked, product)
+    # The count is what was on the shelf that day, so it is compared with the
+    # book's count for that day — not today's, which would fold in everything
+    # that moved since and post the wrong difference.
+    difference = counted - _count_on(locked, product.pk, occurred_on)
     if difference == 0:
         raise StockError(
             "The count matches the book already; there is nothing to adjust.",
             code="nothing_to_adjust",
         )
+    if difference < 0:
+        # A shortfall is a removal from that day onward, and must leave every
+        # later day's count at zero or above, like any other removal.
+        _ensure_available(locked, {product.pk: -difference}, occurred_on)
     return _append(
         warehouse=locked,
         product=product,
@@ -288,6 +302,7 @@ def reverse_movement(
     elif locked.kind == StockMovementKind.TRANSFER_IN:
         rows.insert(0, StockMovement.objects.select_for_update().get(pk=locked.transfer_from_id))
 
+    occurred_on = occurred_on or timezone.localdate()
     warehouses = _lock([row.warehouse for row in rows])
     for warehouse in warehouses.values():
         # An archived yard was archived empty. A reversal putting goods back
@@ -297,7 +312,9 @@ def reverse_movement(
     for row in rows:
         # A row that added goods takes them away again when reversed.
         if row.quantity > 0:
-            _ensure_available(warehouses[row.warehouse_id], {row.product_id: row.quantity})
+            _ensure_available(
+                warehouses[row.warehouse_id], {row.product_id: row.quantity}, occurred_on
+            )
 
     reversals = {
         row.pk: _append(
@@ -449,20 +466,64 @@ def _lock(warehouses) -> dict:
     return {w.pk: w for w in rows}
 
 
-def _ensure_available(warehouse: Warehouse, wanted: dict) -> None:
-    """Refuse to take away more of any product than the warehouse holds."""
-    held = dict(
-        StockMovement.objects.filter(warehouse=warehouse, product__in=list(wanted))
-        .values_list("product")
-        .annotate(total=Sum("quantity"))
-    )
+def _ensure_available(warehouse: Warehouse, wanted: dict, on: date) -> None:
+    """Refuse to take away more of any product than the warehouse holds.
+
+    Held *on the day the goods leave, and on every day after it*. A write-off
+    dated last Tuesday comes out of Tuesday's count and every count since;
+    checking only today's total would let it through when the shelf was bare
+    on Tuesday and filled on Wednesday, and the book would show minus forty
+    bags for the days in between. So the lowest end-of-day count from ``on``
+    onward is what has to cover it — today's total is the last of those, so
+    the old check is still part of this one.
+    """
     for product_id, quantity in wanted.items():
-        available = held.get(product_id) or Decimal(0)
+        available = _lowest_count_from(warehouse, product_id, on)
         if quantity > available:
+            held = (
+                f"holds {_plain(available)} of that"
+                if on >= timezone.localdate()
+                else f"held as little as {_plain(available)} of that from {on} on"
+            )
             raise StockError(
-                f"'{warehouse.name}' holds {_plain(available)} of that, not {_plain(quantity)}.",
+                f"'{warehouse.name}' {held}, not {_plain(quantity)}.",
                 code="insufficient_stock",
             )
+
+
+def _count_on(warehouse: Warehouse, product_id, day: date) -> Decimal:
+    """How much the book says was on the shelf at the end of ``day``."""
+    total = StockMovement.objects.filter(
+        warehouse=warehouse, product_id=product_id, occurred_on__lte=day
+    ).aggregate(total=Sum("quantity"))["total"]
+    return total or Decimal(0)
+
+
+def _lowest_count_from(warehouse: Warehouse, product_id, day: date) -> Decimal:
+    """The smallest end-of-day count on ``day`` or any day after it.
+
+    Two queries: the count the day before, then one grouped row per later day
+    with movement, walked forward. A day with no movement cannot be lower than
+    the day before it, so skipping those loses nothing.
+    """
+    rows = StockMovement.objects.filter(warehouse=warehouse, product_id=product_id)
+    running = rows.filter(occurred_on__lt=day).aggregate(total=Sum("quantity"))["total"]
+    running = running or Decimal(0)
+    daily = (
+        rows.filter(occurred_on__gte=day)
+        .values_list("occurred_on")
+        .annotate(total=Sum("quantity"))
+        .order_by("occurred_on")
+    )
+
+    lowest = None
+    for moved_on, total in daily:
+        if lowest is None and moved_on != day:
+            # Nothing moved on ``day`` itself, so its count is yesterday's.
+            lowest = running
+        running += total
+        lowest = running if lowest is None else min(lowest, running)
+    return running if lowest is None else lowest
 
 
 def _merged(lines: list[Line]) -> list[Line]:
