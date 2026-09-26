@@ -523,8 +523,8 @@ def reverse_entry(
         posting.posted_entry = None
         posting.save(update_fields=["posted_entry", "updated_at"])
 
-    banked = getattr(locked, "cashbox_entry", None)
-    if banked is not None and not banked.is_reversed:
+    banked = locked.banked_entry
+    if banked is not None:
         # Local import, for the reason given in record_payment.
         from apps.cashbox.services import reverse_entry as reverse_cashbox_entry
 

@@ -354,12 +354,15 @@ class CashboxEntry(BaseModel):
         max_length=64, blank=True, help_text="Receipt number, transfer reference, statement line."
     )
 
-    # The client-ledger row this banks, when it banks one. OneToOne, so one
-    # payment reaches the drawer exactly once however many times a retry and an
-    # impatient operator both try.
-    source_ledger_entry = models.OneToOneField(
+    # The client-ledger row this banks, when it banks one. A ForeignKey, not a
+    # OneToOne: a payment banked into the wrong box is reversed out of it and
+    # banked again into the right one, and both banking rows name the payment.
+    # "In a box at most once" means at most one *unreversed* row, which no
+    # index can say because the reversal is another row; bank_client_payment
+    # holds it by locking the ledger row before it looks.
+    source_ledger_entry = models.ForeignKey(
         "crm.LedgerEntry",
-        related_name="cashbox_entry",
+        related_name="cashbox_entries",
         null=True,
         blank=True,
         on_delete=models.SET_NULL,

@@ -144,7 +144,7 @@ def test_the_client_list_does_not_query_per_client(api_client, team, leader):
 
 
 def test_a_client_ledger_does_not_query_per_entry(api_client, team, leader):
-    """`is_banked` walks a reverse OneToOne; without the join that is an N+1."""
+    """`is_banked` walks each entry's cashbox rows; without the prefetch that is an N+1."""
     client_obj = create_client(team=team, actor=leader, name="Nurafshon Qurilish")
     box = create_cashbox(team=team, actor=leader, name="Main cash")
 

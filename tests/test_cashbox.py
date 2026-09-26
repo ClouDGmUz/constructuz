@@ -909,6 +909,40 @@ def test_a_payment_reaches_a_box_once(box, client_obj, leader):
     assert exc.value.code == "already_banked"
 
 
+def test_a_payment_banked_in_the_wrong_box_can_be_moved_to_the_right_one(
+    box, bank_box, client_obj, leader
+):
+    entry = record_payment(
+        client=client_obj, amount=UZS_5M, currency="UZS", actor=leader, cashbox=box
+    )
+    reverse_entry(entry=entry.cashbox_entries.get(), actor=leader, reason="Wrong drawer")
+
+    rebanked = bank_client_payment(cashbox=bank_box, ledger_entry=entry, actor=leader)
+
+    assert balance(box) == Money(0, "UZS")
+    assert balance(bank_box) == Money(UZS_5M, "UZS")
+    assert entry.banked_entry == rebanked
+    # And it is still in one box only.
+    with pytest.raises(CashboxError) as exc:
+        bank_client_payment(cashbox=box, ledger_entry=entry, actor=leader)
+    assert exc.value.code == "already_banked"
+
+
+def test_reversing_a_rebanked_payment_empties_the_box_it_is_in_now(
+    box, bank_box, client_obj, leader
+):
+    entry = record_payment(
+        client=client_obj, amount=UZS_5M, currency="UZS", actor=leader, cashbox=box
+    )
+    reverse_entry(entry=entry.cashbox_entries.get(), actor=leader)
+    bank_client_payment(cashbox=bank_box, ledger_entry=entry, actor=leader)
+
+    reverse_ledger_entry(entry=entry, actor=leader, reason="Cheque bounced")
+
+    assert balance(box) == Money(0, "UZS")
+    assert balance(bank_box) == Money(0, "UZS")
+
+
 def test_a_payment_cannot_go_into_another_team_s_box(client_obj, other_team, outsider, leader):
     theirs = create_cashbox(team=other_team, actor=outsider, name="Their cash")
 
@@ -1199,3 +1233,8 @@ def test_the_ledger_says_whether_a_payment_is_already_banked(
     # already there — a button that can only answer 409.
     assert rows[str(banked.pk)]["is_banked"] is True
     assert rows[str(loose.pk)]["is_banked"] is False
+
+    # Taken back out of the box, it is free to bank again — the button returns.
+    reverse_entry(entry=banked.cashbox_entries.get(), actor=leader)
+    rows = {row["id"]: row for row in auth(api_client, leader).get(url).data["results"]}
+    assert rows[str(banked.pk)]["is_banked"] is False

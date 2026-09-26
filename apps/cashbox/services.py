@@ -382,9 +382,16 @@ def bank_client_payment(
     this function's whole job, and it is the only place the two conventions
     meet.
     """
-    from apps.crm.models import LedgerEntryKind  # local: crm imports this module back
+    from apps.crm.models import LedgerEntry, LedgerEntryKind  # local: crm imports this back
 
     _assert_open(cashbox)
+
+    # Locked first, so two tellers banking one payment queue here rather than
+    # both passing the check below — the link is a ForeignKey now, so nothing
+    # in the database would stop the second.
+    ledger_entry = (
+        LedgerEntry.objects.select_for_update().select_related("client").get(pk=ledger_entry.pk)
+    )
 
     if ledger_entry.client.team_id != cashbox.team_id:
         raise CashboxError("That payment belongs to another team.", code="wrong_team")
@@ -399,7 +406,12 @@ def bank_client_payment(
             "Only a payment can be banked. Post the movement directly instead.",
             code="not_a_payment",
         )
-    if CashboxEntry.objects.filter(source_ledger_entry=ledger_entry).exists():
+    # A banking row that was reversed has given the money back, so the payment
+    # is free to go into another box — how a payment put in the wrong drawer
+    # reaches the right one.
+    if CashboxEntry.objects.filter(
+        source_ledger_entry=ledger_entry, reversal__isnull=True
+    ).exists():
         raise CashboxError("That payment is already in a cashbox.", code="already_banked")
 
     return _append(
@@ -461,9 +473,8 @@ def reverse_entry(
         reason=locked.reason,
         description=f"Reversal of {locked.get_kind_display().lower()}",
         counterparty=locked.counterparty,
-        # The reversal releases the banked payment rather than claiming it:
-        # ``source_ledger_entry`` is a OneToOne, and two rows pointing at one
-        # payment is exactly what it exists to prevent.
+        # The reversal releases the banked payment rather than claiming it: a
+        # reversal naming the payment would read as a second banking of it.
         source_ledger_entry=None,
         actor=actor,
         reverses=locked,
