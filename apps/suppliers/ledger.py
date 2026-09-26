@@ -19,6 +19,12 @@ with a banked payment, run the other way. Unlike a client payment, which can be
 banked days later when the statement arrives, a supplier payment made from a
 box *is* the money leaving it, so the two are recorded together or not at all,
 and reversed together or not at all.
+
+A purchase or a return may also list the goods, line by line, and name the
+warehouse they arrive in or leave from. The invoice total is then the sum of
+the lines rather than a figure typed beside them, and the stock book
+(:mod:`apps.warehouse.stock`) is posted in the same transaction — so the debt
+and the cement in the yard are one event, as the debt and the drawer are.
 """
 
 from __future__ import annotations
@@ -47,13 +53,15 @@ def record_entry(
     *,
     supplier: Supplier,
     kind: str,
-    amount: int,
+    amount: int | None = None,
     currency: str,
     occurred_on: date | None = None,
     description: str = "",
     reference: str = "",
     cashbox=None,
     cashbox_reason: str = "",
+    warehouse=None,
+    lines=None,
     actor=None,
 ) -> SupplierEntry:
     """A purchase, payment or return, with ``amount`` always positive.
@@ -63,11 +71,29 @@ def record_entry(
     team's own catalogue, so the report of where money went reads "Materials"
     rather than "Supplier". A cashbox refusal (closed, wrong currency, a reason
     that does not allow money out) takes the ledger row down with it.
+
+    ``lines`` — each a ``product``, a ``quantity`` and a ``unit_price`` — is
+    only meaningful for a purchase or a return, and needs the ``warehouse``
+    the goods arrive in or leave from. The amount is then the lines' total; a
+    caller who also sends one must send the same figure, since two totals for
+    one invoice is one of them wrong. Without lines a purchase is what it
+    always was — an amount owed, for the excavator hire that no shelf holds.
     """
     if kind == SupplierEntryKind.REVERSAL:
         raise SupplierError("Use reverse_entry to reverse a row.", code="use_reverse")
     if kind not in DEBIT_KINDS | CREDIT_KINDS:
         raise SupplierError(f"Unknown entry kind '{kind}'.", code="bad_kind")
+
+    priced = _priced_lines(supplier, kind, warehouse, lines)
+    if priced:
+        total = sum(line.cost for line in priced)
+        if amount is not None and amount != total:
+            raise SupplierError(
+                f"The lines add up to {Money(total, str(currency).upper())}, "
+                "not the amount given.",
+                code="amount_mismatch",
+            )
+        amount = total
 
     amount = _validated_amount(amount)
     currency = _validated_currency(currency)
@@ -91,7 +117,7 @@ def record_entry(
             actor=actor,
         )
 
-    return _append(
+    entry = _append(
         supplier=supplier,
         kind=kind,
         amount=amount if kind in DEBIT_KINDS else -amount,
@@ -102,6 +128,15 @@ def record_entry(
         cashbox_entry=cashbox_entry,
         actor=actor,
     )
+    if priced:
+        from apps.warehouse.services import StockError
+        from apps.warehouse.stock import post_supplier_lines
+
+        try:
+            post_supplier_lines(entry=entry, warehouse=warehouse, lines=priced, actor=actor)
+        except StockError as exc:
+            raise SupplierError(str(exc), code=exc.code) from exc
+    return entry
 
 
 @transaction.atomic
@@ -139,7 +174,7 @@ def reverse_entry(
         except CashboxError as exc:
             raise SupplierError(str(exc), code=exc.code) from exc
 
-    return _append(
+    reversal = _append(
         supplier=locked.supplier,
         kind=SupplierEntryKind.REVERSAL,
         amount=-locked.amount,
@@ -151,6 +186,57 @@ def reverse_entry(
         reverses=locked,
         reversal_reason=reason,
     )
+
+    # The goods go back the way they came, each line's reversal naming this
+    # reversal as its invoice. Goods already used refuse the whole reversal:
+    # the debt for cement that is in a foundation is still owed.
+    lines = list(locked.stock_movements.all())
+    if lines:
+        from apps.warehouse.services import StockError
+        from apps.warehouse.stock import reverse_movement
+
+        try:
+            for line in lines:
+                reverse_movement(
+                    movement=line,
+                    actor=actor,
+                    reason=reason,
+                    occurred_on=occurred_on,
+                    via_source=True,
+                    supplier_entry=reversal,
+                )
+        except StockError as exc:
+            raise SupplierError(str(exc), code=exc.code) from exc
+    return reversal
+
+
+def _priced_lines(supplier: Supplier, kind: str, warehouse, lines) -> list:
+    """The invoice's goods, validated and priced, or nothing when it lists none."""
+    if not lines:
+        if warehouse is not None:
+            raise SupplierError(
+                "A warehouse is named only for goods. List what was bought or returned.",
+                code="lines_required",
+            )
+        return []
+    if kind not in (SupplierEntryKind.PURCHASE, SupplierEntryKind.RETURN):
+        raise SupplierError(
+            "Only a purchase or a return lists goods. A payment moves money.",
+            code="lines_not_allowed",
+        )
+    if warehouse is None:
+        raise SupplierError(
+            "Goods arrive in, or leave from, a warehouse. Name one.",
+            code="warehouse_required",
+        )
+
+    from apps.warehouse.services import StockError
+    from apps.warehouse.stock import price_lines
+
+    try:
+        return price_lines(team=supplier.team, lines=lines)
+    except StockError as exc:
+        raise SupplierError(str(exc), code=exc.code) from exc
 
 
 def _pay_out(
@@ -251,6 +337,7 @@ def statement(supplier: Supplier, currency: str) -> list[dict]:
         .in_currency(currency)
         # Reverse OneToOnes the serializer reads on every row.
         .select_related("created_by", "reversal", "cashbox_entry__cashbox")
+        .prefetch_related("stock_movements__product", "stock_movements__warehouse")
         .order_by("occurred_on", "created_at")
     )
     running = 0
@@ -269,6 +356,10 @@ def _totals(queryset) -> dict[str, Money]:
 
 
 def _validated_amount(amount) -> int:
+    if amount is None:
+        raise SupplierError(
+            "Give an amount, or list the goods and let them add up.", code="bad_amount"
+        )
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise SupplierError("Amounts are whole minor units.", code="bad_amount")
     if amount <= 0:

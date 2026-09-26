@@ -87,6 +87,15 @@ SUPPLIER_MANAGE = "supplier.manage"
 PAYABLE_VIEW = "payable.view"
 PAYABLE_MANAGE = "payable.manage"
 
+# Warehouses and what is in them. A member may read the counts — the foreman
+# is the one who needs to know whether there is cement in the yard before
+# sending a van to the merchant — but not what the goods cost, which is the
+# payables book's business and stays with it. Moving stock (receiving,
+# writing off, transferring, a stocktake) is the leader's: a member who could
+# write goods off could empty a yard on paper.
+STOCK_VIEW = "stock.view"
+STOCK_MANAGE = "stock.manage"
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -123,6 +132,8 @@ ALL_CAPABILITIES = frozenset(
         SUPPLIER_MANAGE,
         PAYABLE_VIEW,
         PAYABLE_MANAGE,
+        STOCK_VIEW,
+        STOCK_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
@@ -133,7 +144,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
     # A member can see the team and who is in it, keep the client list up to
     # date, read the price list they quote from, and find the suppliers they
-    # buy from. Nothing else.
+    # buy from, and see how much of it is in the yard. Nothing else.
     Role.MEMBER: frozenset(
         {
             TEAM_VIEW,
@@ -143,6 +154,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
             CLIENT_EDIT,
             PRODUCT_VIEW,
             SUPPLIER_VIEW,
+            STOCK_VIEW,
         }
     ),
 }

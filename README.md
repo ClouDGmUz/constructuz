@@ -627,7 +627,8 @@ reach it — contact person, phone, address, a free-text note.
 
 **A supplier carries no amount itself.** What the team owes it lives in a book
 of its own, `SupplierEntry`, below — there is no cached "owed" column on the
-supplier. It is not linked to the price list, which is what the team *sells*.
+supplier. A purchase may list the goods it bought, each line naming a product
+from the price list — see the warehouse, below.
 
 ### What is enforced
 
@@ -696,6 +697,77 @@ POST .../suppliers/<id>/entries/<id>/reverse/
 GET  .../suppliers/<id>/balance/            # one row per currency, zero included
 GET  .../suppliers/<id>/statement/?currency=UZS   # oldest first, running balance
 GET  .../suppliers/payables/                # the team's total owed, per currency
+```
+
+## Warehouses and stock
+
+`apps/warehouse/` is where a team keeps what it bought and how much of it is
+there. A `Warehouse` is a place — the main yard, a container on a building
+site, a rented shed — and a team has as many as it has places. It holds no
+count of its own.
+
+`apps/warehouse/stock.py` is the **fourth append-only book**, `StockMovement`,
+and keeps the other three's rules: stock on hand is `SUM(quantity)` for one
+warehouse and one product, the sign belongs to the kind, and a correction is
+`reverse_movement`. **Positive means more is on the shelf.**
+
+| Kind | Sign | What it is |
+|---|---|---|
+| `purchase` | + | Goods on a supplier's invoice, posted by the supplier's book |
+| `return` | − | Goods sent back to the supplier, posted by the supplier's book |
+| `write_off` | − | Used on the job, broken, lost |
+| `transfer_out` / `transfer_in` | − / + | One move between two warehouses, as two rows |
+| `adjustment` | either | A stocktake: the difference between the book and the shelf |
+| `reversal` | opposite | Undoes one row; both stay visible |
+
+### What is enforced
+
+- **Quantities are decimals, not money.** Three places (`2.5` m³ of concrete,
+  `0.75` t of rebar), carried as strings over the API. What goods *cost* sits
+  only on supplier rows, in minor units, because it is the supplier's invoice
+  that has a price.
+- **A warehouse never holds less than nothing.** Every row that takes goods
+  away locks the warehouse and checks the count first: a write-off, a transfer
+  or a return of more than is there is a `409 insufficient_stock`. So is
+  reversing a purchase whose goods were already used — the debt for cement that
+  is in a foundation is still owed.
+- **Goods from a supplier are one event with the debt.** A purchase or return
+  on `POST .../suppliers/<id>/entries/` may carry `lines` (product, quantity,
+  unit price) and a `warehouse_id`. The amount owed is then the lines' total,
+  each rounded half-up to a minor unit once; an `amount` sent beside them must
+  agree (`amount_mismatch`). Debt and goods are written in one transaction and
+  refused together. Reversing the invoice takes the goods back out; reversing
+  one of its stock rows alone is `reverse_at_source`. Lines stay optional, so
+  excavator hire is still a purchase with an amount and no shelf.
+- **A transfer is undone whole.** Reversing either half reverses both, so goods
+  never leave one yard and arrive nowhere.
+- **A stocktake says what was counted,** not by how much the book is wrong:
+  `adjust` posts the difference, and is how goods that predate the system get
+  into it. A count that already matches is `nothing_to_adjust`.
+- **Time is not stock.** A product sold by the hour, day, month or job is
+  `not_stockable`. An archived product cannot be bought again, but what is on
+  the shelf can still be written off or moved.
+- **Only an empty warehouse is archived** (`warehouse_not_empty`), because an
+  archived yard still holding cement is cement nobody can see. Names are
+  unique per team, archived ones included.
+- **A member reads the counts; only a leader moves goods.** `stock.view` is on
+  the member's side — the foreman needs to know whether there is cement in the
+  yard before sending a van. `stock.manage` stays with the leader. What goods
+  cost is `payable.view`: a member's movements carry `unit_price`, `cost` and
+  `currency` as null.
+- **Reads survive a lapsed licence**; moving goods does not.
+
+```
+POST .../suppliers/<id>/entries/            # {"kind": "purchase", "warehouse_id": "<yard>",
+                                            #  "lines": [{"product_id": "<cement>",
+                                            #             "quantity": "40", "unit_price": 4500000}]}
+GET  .../warehouses/stock/                  # every product, total and per warehouse
+GET  .../warehouses/<id>/stock/             # what one warehouse holds
+POST .../warehouses/<id>/write-off/         # {"product_id": "...", "quantity": "3", "note": "Foundation"}
+POST .../warehouses/<id>/adjust/            # {"product_id": "...", "counted": "37"}
+POST .../warehouses/transfer/               # {"source_id", "destination_id", "product_id", "quantity"}
+GET  .../warehouses/movements/?warehouse=<id>&product=<id>
+POST .../warehouses/movements/<id>/reverse/
 ```
 
 ## Payment reminders
@@ -972,6 +1044,8 @@ apps/
                     #   me_views.py: the dashboard's cross-team reads
   cashbox/          # the team's own cash: boxes, movements in and out
   products/         # the price list: what the team sells and for how much
+  suppliers/        # who the team buys from, and the payables book
+  warehouse/        # where goods sit: warehouses and the stock book
   ops/              # the staff-only operator console
 tests/              # 676 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
@@ -1088,6 +1162,16 @@ python manage.py tg_poll
 | POST | `/api/v1/teams/<id>/products/<id>/restore/` | leader | Bring an archived line back |
 | GET/POST | `/api/v1/teams/<id>/products/categories/` | member/leader | This team's groupings · add one |
 | PATCH | `/api/v1/teams/<id>/products/categories/<id>/` | leader | Rename, reorder or retire one |
+| GET/POST | `/api/v1/teams/<id>/warehouses/` | member/leader | The team's warehouses · add one |
+| GET/PATCH/DELETE | `/api/v1/teams/<id>/warehouses/<id>/` | member/leader | Read · rename · archive (empty only) |
+| POST | `/api/v1/teams/<id>/warehouses/<id>/restore/` | leader | Bring an archived warehouse back |
+| GET | `/api/v1/teams/<id>/warehouses/stock/` | member | Every product held, total and per warehouse |
+| GET | `/api/v1/teams/<id>/warehouses/<id>/stock/` | member | What one warehouse holds |
+| POST | `/api/v1/teams/<id>/warehouses/<id>/write-off/` | leader | Goods used, broken or lost |
+| POST | `/api/v1/teams/<id>/warehouses/<id>/adjust/` | leader | A stocktake: post the difference |
+| POST | `/api/v1/teams/<id>/warehouses/transfer/` | leader | Move goods between two warehouses |
+| GET | `/api/v1/teams/<id>/warehouses/movements/` | member | The stock book; costs for the leader only |
+| POST | `/api/v1/teams/<id>/warehouses/movements/<id>/reverse/` | leader | Correct a row by posting its opposite |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |
