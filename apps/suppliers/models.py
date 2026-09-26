@@ -24,7 +24,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from apps.billing.money import format_minor
-from apps.core.models import BaseModel
+from apps.core.models import AppendOnlyModel, AppendOnlyQuerySet, BaseModel
 from apps.crm.models import Currency
 
 
@@ -118,7 +118,11 @@ DEBIT_KINDS = frozenset({SupplierEntryKind.PURCHASE})
 CREDIT_KINDS = frozenset({SupplierEntryKind.PAYMENT, SupplierEntryKind.RETURN})
 
 
-class SupplierEntryQuerySet(models.QuerySet):
+class SupplierEntryImmutable(Exception):
+    """Raised when something tries to rewrite history."""
+
+
+class SupplierEntryQuerySet(AppendOnlyQuerySet):
     def for_supplier(self, supplier):
         return self.filter(supplier=supplier)
 
@@ -126,13 +130,15 @@ class SupplierEntryQuerySet(models.QuerySet):
         return self.filter(currency=str(currency).upper())
 
 
-class SupplierEntry(BaseModel):
+class SupplierEntry(AppendOnlyModel, BaseModel):
     """One movement of what the team owes one supplier. Append-only.
 
     Rows are never edited and never deleted — :meth:`save` refuses the second
     write, and no endpoint offers one. A mistake is corrected by posting a
     reversal, so the history says what happened *and* what was done about it.
     """
+
+    immutable_error = SupplierEntryImmutable
 
     supplier = models.ForeignKey(Supplier, related_name="entries", on_delete=models.CASCADE)
     currency = models.CharField(max_length=3, choices=Currency.choices, default=Currency.UZS)
@@ -239,10 +245,6 @@ class SupplierEntry(BaseModel):
     @property
     def is_reversed(self) -> bool:
         return hasattr(self, "reversal")
-
-
-class SupplierEntryImmutable(Exception):
-    """Raised when something tries to rewrite history."""
 
 
 # A module-level name so the generated client's enum can be pinned in

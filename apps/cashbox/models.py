@@ -48,7 +48,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from apps.billing.money import format_minor
-from apps.core.models import BaseModel
+from apps.core.models import AppendOnlyModel, AppendOnlyQuerySet, BaseModel
 
 # The currency list lives with the client ledger because that is where it was
 # first needed. Both modules quoting from one list is the point: a box in a
@@ -303,7 +303,11 @@ class Cashbox(BaseModel):
         return self.closed_at is not None
 
 
-class CashboxEntryQuerySet(models.QuerySet):
+class CashboxImmutable(Exception):
+    """Raised when something tries to rewrite history."""
+
+
+class CashboxEntryQuerySet(AppendOnlyQuerySet):
     def for_cashbox(self, cashbox):
         return self.filter(cashbox=cashbox)
 
@@ -323,7 +327,7 @@ class CashboxEntryQuerySet(models.QuerySet):
         return self.aggregate(total=models.Sum("amount"))["total"] or 0
 
 
-class CashboxEntry(BaseModel):
+class CashboxEntry(AppendOnlyModel, BaseModel):
     """One movement into or out of one box. Append-only.
 
     Rows are never edited and never deleted — :meth:`save` refuses the second
@@ -331,6 +335,8 @@ class CashboxEntry(BaseModel):
     posting a reversal, so the history says what happened *and* what was done
     about it.
     """
+
+    immutable_error = CashboxImmutable
 
     cashbox = models.ForeignKey(Cashbox, related_name="entries", on_delete=models.CASCADE)
     kind = models.CharField(max_length=16, choices=CashboxEntryKind.choices)
@@ -462,10 +468,6 @@ class CashboxEntry(BaseModel):
     @property
     def is_reversed(self) -> bool:
         return hasattr(self, "reversal")
-
-
-class CashboxImmutable(Exception):
-    """Raised when something tries to rewrite history."""
 
 
 # See the note in apps/billing/models.py: module-level names so the generated

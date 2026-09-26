@@ -49,7 +49,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.billing.money import format_minor
-from apps.core.models import BaseModel
+from apps.core.models import AppendOnlyModel, AppendOnlyQuerySet, BaseModel
 from apps.sms.templating import extract_variables
 
 #: Placeholders a team may use in a reminder body.
@@ -640,7 +640,11 @@ class PaymentMethod(models.TextChoices):
     OTHER = "other", _("Other")
 
 
-class LedgerEntryQuerySet(models.QuerySet):
+class LedgerImmutable(Exception):
+    """Raised when something tries to rewrite history."""
+
+
+class LedgerEntryQuerySet(AppendOnlyQuerySet):
     def for_client(self, client):
         return self.filter(client=client)
 
@@ -656,7 +660,7 @@ class LedgerEntryQuerySet(models.QuerySet):
         return self.aggregate(total=models.Sum("amount"))["total"] or 0
 
 
-class LedgerEntry(BaseModel):
+class LedgerEntry(AppendOnlyModel, BaseModel):
     """One movement of money on one client's account. Append-only.
 
     Rows are never edited and never deleted — :meth:`save` refuses the second
@@ -664,6 +668,8 @@ class LedgerEntry(BaseModel):
     posting a reversal, so the history says what happened *and* what was done
     about it. That is the difference between a ledger and a spreadsheet.
     """
+
+    immutable_error = LedgerImmutable
 
     client = models.ForeignKey(Client, related_name="ledger_entries", on_delete=models.CASCADE)
     currency = models.CharField(max_length=3, choices=Currency.choices, default=Currency.UZS)
@@ -787,10 +793,6 @@ class LedgerEntry(BaseModel):
             if not row.is_reversed:
                 return row
         return None
-
-
-class LedgerImmutable(Exception):
-    """Raised when something tries to rewrite history."""
 
 
 # See the note in apps/billing/models.py: module-level names so the generated
