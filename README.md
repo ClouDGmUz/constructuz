@@ -625,11 +625,9 @@ fetch page two to offer "Roofing".
 plant, the man with the excavator. A `Supplier` is a name plus the ways to
 reach it — contact person, phone, address, a free-text note.
 
-**A supplier is a directory entry, not a book.** No amount lives on it: what a
-team owes a supplier or paid one is not recorded here, and it is not linked to
-the price list, which is what the team *sells*. A contact list that half-tracks
-debt is one nobody trusts about debt. If payables arrive they will be a book of
-their own, append-only like the other two, pointing at these rows.
+**A supplier carries no amount itself.** What the team owes it lives in a book
+of its own, `SupplierEntry`, below — there is no cached "owed" column on the
+supplier. It is not linked to the price list, which is what the team *sells*.
 
 ### What is enforced
 
@@ -651,6 +649,53 @@ their own, append-only like the other two, pointing at these rows.
 ```
 GET  .../suppliers/?search=anvar           # name, contact, phone, address
 GET  .../suppliers/?archived=true          # the other side of the archive line
+```
+
+### What the team owes: the payables book
+
+`apps/suppliers/ledger.py` is the third append-only book, beside the client
+ledger and the cashbox, and keeps their three rules without exception: a
+balance is `SUM(amount)` over `SupplierEntry` for one supplier and one currency,
+the sign belongs to the kind, and a correction is `reverse_entry`. **Positive
+means the team owes the supplier** — the mirror of the client ledger.
+
+| Kind | Sign | What it is |
+|---|---|---|
+| `purchase` | + | Bought on credit: materials delivered, work done, not yet paid |
+| `payment` | − | Money paid to the supplier |
+| `return` | − | Goods sent back; the debt falls and no money moves |
+| `reversal` | opposite | Undoes one row; both stay visible |
+
+- **Leader only.** `payable.view` and `payable.manage`, like the client ledger
+  and the cashbox: it is the company's debt, and a member who could post a
+  payment could clear one on paper. A member's supplier list carries
+  `balances: null`; a leader's carries each non-zero currency per supplier,
+  summed in the list query itself rather than once per row.
+- **A payment may leave a cashbox, and then it is one event.** Naming
+  `cashbox_id` posts an expense in that box in the same transaction, under a
+  `cashbox_reason` from the team's own catalogue — so the report of where money
+  went says "Materials", not "Supplier". A closed box, a different currency or
+  a reason money cannot leave under refuses the whole payment. Only a payment
+  can name a box: a purchase on credit and a return move no money.
+- **Reversed together or not at all.** Reversing such a payment puts the money
+  back in the box and links the two reversals the way the originals were
+  linked. Reversing the cashbox row on its own is refused with
+  `reverse_at_source`; the cashbox entry serializer says `is_supplier_payment`
+  so a screen need not offer that button. A banked *client* payment has no such
+  guard, because banking it was a separate act from receiving it.
+- **Paying ahead is allowed.** A payment before any purchase leaves the balance
+  negative — the supplier owes the team goods — which is the truth, not an
+  error.
+- **Reads survive a lapsed licence**; recording a movement does not.
+
+```
+POST .../suppliers/<id>/entries/            # {"kind": "purchase", "amount": 500000000, "currency": "UZS"}
+POST .../suppliers/<id>/entries/            # {"kind": "payment", "amount": 200000000,
+                                            #  "cashbox_id": "<box>", "cashbox_reason": "materials"}
+POST .../suppliers/<id>/entries/<id>/reverse/
+GET  .../suppliers/<id>/balance/            # one row per currency, zero included
+GET  .../suppliers/<id>/statement/?currency=UZS   # oldest first, running balance
+GET  .../suppliers/payables/                # the team's total owed, per currency
 ```
 
 ## Payment reminders

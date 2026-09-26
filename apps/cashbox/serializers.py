@@ -17,6 +17,7 @@ is the entry kind's business, not the caller's — see
 from __future__ import annotations
 
 from django.db.models import Sum
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.billing.money import format_minor
@@ -133,6 +134,7 @@ class CashboxEntrySerializer(serializers.ModelSerializer):
     reason = serializers.SlugRelatedField(slug_field="code", read_only=True)
     reason_name = serializers.CharField(source="reason.name", read_only=True)
     created_by = UserSerializer(read_only=True)
+    is_supplier_payment = serializers.SerializerMethodField()
 
     class Meta:
         model = CashboxEntry
@@ -156,10 +158,21 @@ class CashboxEntrySerializer(serializers.ModelSerializer):
             "reverses",
             "reversal_reason",
             "is_reversed",
+            "is_supplier_payment",
             "created_by",
             "created_at",
         ]
         read_only_fields = fields
+
+    @extend_schema_field(serializers.BooleanField)
+    def get_is_supplier_payment(self, obj) -> bool:
+        """Whether this row is one side of a supplier payment.
+
+        Such a row is reversed from the supplier's book, which puts the money
+        back and lowers nothing twice; offering "reverse" on the cashbox side
+        would be offering a button that answers 409.
+        """
+        return hasattr(obj, "supplier_entry")
 
 
 class CashboxEntryWriteSerializer(serializers.Serializer):

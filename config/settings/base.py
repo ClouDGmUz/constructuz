@@ -68,7 +68,8 @@ LOCAL_APPS = [
     # in. Nothing else depends on it — the price list is read by quotes, never
     # the other way round.
     "apps.products",
-    # Who a team buys from. Depends on teams only; nothing depends on it yet.
+    # Who a team buys from, and what it owes them. After cashbox: a payment to a
+    # supplier can leave through a box, and the link is held on this side.
     "apps.suppliers",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
@@ -234,6 +235,7 @@ SPECTACULAR_SETTINGS = {
         "CashboxKindEnum": "apps.cashbox.models.CashboxKindChoices.choices",
         "CashboxEntryKindEnum": "apps.cashbox.models.CashboxEntryKindChoices.choices",
         "ProductUnitEnum": "apps.products.models.ProductUnitChoices.choices",
+        "SupplierEntryKindEnum": "apps.suppliers.models.SupplierEntryKindChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

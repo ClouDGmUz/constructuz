@@ -8,19 +8,41 @@ what ``90 123 45 67`` is.
 
 from __future__ import annotations
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from apps.billing.money import format_minor
 from apps.core.serializers import PhoneField
+from apps.crm.models import Currency
+from apps.crm.serializers import AmountField, MinorUnitsField
 from apps.users.serializers import UserSerializer
 
-from .models import Supplier
+from .models import Supplier, SupplierEntry, SupplierEntryKind
+
+
+class SupplierBalanceSerializer(serializers.Serializer):
+    """What the team owes one supplier in one currency. Never added to another."""
+
+    currency = serializers.CharField()
+    balance = MinorUnitsField(help_text="Positive means the team owes this much.")
+    balance_display = serializers.CharField()
+
+
+#: The annotation the list puts on each row, one per currency.
+BALANCE_ANNOTATION = "owed_{currency}"
 
 
 class SupplierSerializer(serializers.ModelSerializer):
-    """One supplier, as the list shows it."""
+    """One supplier, as the list shows it.
+
+    ``balances`` is filled only for a caller who may see what the team owes —
+    the view annotates it for them and not for anyone else — and is null
+    otherwise, so a member reading the directory never receives the figures.
+    """
 
     created_by = UserSerializer(read_only=True)
     is_archived = serializers.BooleanField(read_only=True)
+    balances = serializers.SerializerMethodField()
 
     class Meta:
         model = Supplier
@@ -33,11 +55,30 @@ class SupplierSerializer(serializers.ModelSerializer):
             "note",
             "is_active",
             "is_archived",
+            "balances",
             "created_by",
             "created_at",
             "updated_at",
         ]
         read_only_fields = fields
+
+    @extend_schema_field(SupplierBalanceSerializer(many=True, allow_null=True))
+    def get_balances(self, obj) -> list[dict] | None:
+        """Every currency that is not zero, read off the list's annotation."""
+        if not self.context.get("with_balances"):
+            return None
+        rows = []
+        for currency in Currency.values:
+            total = getattr(obj, BALANCE_ANNOTATION.format(currency=currency), None) or 0
+            if total:
+                rows.append(
+                    {
+                        "currency": currency,
+                        "balance": total,
+                        "balance_display": format_minor(total, currency),
+                    }
+                )
+        return rows
 
 
 class SupplierWriteSerializer(serializers.Serializer):
@@ -62,3 +103,92 @@ class SupplierPatchSerializer(serializers.Serializer):
     phone = PhoneField(max_length=20, required=False, allow_blank=True)
     address = serializers.CharField(max_length=255, required=False, allow_blank=True)
     note = serializers.CharField(required=False, allow_blank=True)
+
+
+# --- the payables book ------------------------------------------------------
+
+
+class SupplierEntrySerializer(serializers.ModelSerializer):
+    amount_display = serializers.CharField(source="display_amount", read_only=True)
+    created_by = UserSerializer(read_only=True)
+    is_reversed = serializers.BooleanField(read_only=True)
+    cashbox = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierEntry
+        fields = [
+            "id",
+            "supplier",
+            "kind",
+            # Signed: positive means the team owes more. The sign belongs to
+            # the book, not to the caller — see the write serializer.
+            "amount",
+            "amount_display",
+            "currency",
+            "occurred_on",
+            "description",
+            "reference",
+            "cashbox",
+            "reverses",
+            "reversal_reason",
+            "is_reversed",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(
+        {
+            "type": "object",
+            "nullable": True,
+            "properties": {"id": {"type": "string"}, "name": {"type": "string"}},
+        }
+    )
+    def get_cashbox(self, obj) -> dict | None:
+        """The box a payment left, so the statement can say where the money went."""
+        if obj.cashbox_entry is None:
+            return None
+        box = obj.cashbox_entry.cashbox
+        return {"id": str(box.pk), "name": box.name}
+
+
+class SupplierEntryWriteSerializer(serializers.Serializer):
+    """Record a purchase, payment or return. ``amount`` is positive."""
+
+    kind = serializers.ChoiceField(
+        # A reversal is never typed in; it is posted against an existing row.
+        choices=[
+            (choice, label)
+            for choice, label in SupplierEntryKind.choices
+            if choice != SupplierEntryKind.REVERSAL
+        ],
+    )
+    amount = AmountField()
+    currency = serializers.ChoiceField(choices=Currency.choices, default=Currency.UZS)
+    occurred_on = serializers.DateField(
+        required=False, help_text="The day it happened. Defaults to today."
+    )
+    description = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    reference = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    cashbox_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="Payments only: the cashbox the money leaves. Omit to record the debt alone.",
+    )
+    cashbox_reason = serializers.SlugField(
+        max_length=48,
+        required=False,
+        allow_blank=True,
+        help_text="With `cashbox_id`: the team's reason code the expense is filed under.",
+    )
+
+
+class ReverseSupplierEntrySerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    occurred_on = serializers.DateField(required=False)
+
+
+class SupplierStatementRowSerializer(serializers.Serializer):
+    entry = SupplierEntrySerializer()
+    balance = MinorUnitsField(help_text="Running balance after this entry.")
+    balance_display = serializers.CharField()

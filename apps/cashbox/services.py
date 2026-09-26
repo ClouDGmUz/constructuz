@@ -421,18 +421,35 @@ def bank_client_payment(
 
 @transaction.atomic
 def reverse_entry(
-    *, entry: CashboxEntry, actor=None, reason: str = "", occurred_on: date | None = None
+    *,
+    entry: CashboxEntry,
+    actor=None,
+    reason: str = "",
+    occurred_on: date | None = None,
+    via_source: bool = False,
 ) -> CashboxEntry:
     """Undo a row by posting its opposite.
 
     Nothing is edited and nothing is deleted, so the book shows the mistake,
     the correction, and who made it.
+
+    A row that paid a supplier is refused here unless the supplier's book is
+    the caller (``via_source``). The payment and the cash leaving were one
+    event; undoing only the cash would leave the debt marked paid with the
+    money back in the drawer. A banked *client* payment has no such guard,
+    because banking it was a separate act from receiving it.
     """
     locked = CashboxEntry.objects.select_for_update().get(pk=entry.pk)
     if locked.kind == CashboxEntryKind.REVERSAL:
         raise CashboxError("A reversal cannot itself be reversed.", code="already_reversal")
     if CashboxEntry.objects.filter(reverses=locked).exists():
         raise CashboxError("That entry has already been reversed.", code="already_reversed")
+    if not via_source and hasattr(locked, "supplier_entry"):
+        raise CashboxError(
+            "This paid a supplier. Reverse the payment on the supplier's page, which "
+            "puts the money back here as well.",
+            code="reverse_at_source",
+        )
 
     return _append(
         cashbox=locked.cashbox,
@@ -551,7 +568,9 @@ def statement(
     entries = (
         CashboxEntry.objects.for_cashbox(cashbox)
         # See the note in views.py: `reversal` is read on every row.
-        .select_related("created_by", "cashbox", "reversal").order_by("occurred_on", "created_at")
+        .select_related("created_by", "cashbox", "reversal", "supplier_entry").order_by(
+            "occurred_on", "created_at"
+        )
     )
 
     running = 0
