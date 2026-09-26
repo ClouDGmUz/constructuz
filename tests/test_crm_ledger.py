@@ -273,6 +273,50 @@ def test_generate_refuses_to_run_twice(schedule):
     assert exc.value.code == "schedule_not_empty"
 
 
+def test_a_cancelled_plan_can_be_generated_again(schedule):
+    first = generate_installments(schedule=schedule, total=9_000_000, cadence="monthly")
+    for installment in first:
+        cancel_installment(installment=installment)
+
+    # Same dates, a new total: the cancelled rows stay, but plan nothing.
+    second = generate_installments(schedule=schedule, total=12_000_000, cadence="monthly")
+
+    assert [i.due_on for i in second] == [i.due_on for i in first]
+    assert sum(i.amount for i in second) == 12_000_000
+    assert schedule.installments.count() == len(first) * 2
+
+
+def test_a_cancelled_instalment_gives_up_its_date(schedule):
+    wrong = add_installment(schedule=schedule, due_on=schedule.starts_on, amount=5_000_000)
+    cancel_installment(installment=wrong)
+
+    right = add_installment(schedule=schedule, due_on=schedule.starts_on, amount=4_000_000)
+    assert right.pk != wrong.pk
+
+    # And only the live one holds it.
+    with pytest.raises(CrmError) as exc:
+        add_installment(schedule=schedule, due_on=schedule.starts_on, amount=1)
+    assert exc.value.code == "duplicate_due_date"
+
+
+def test_moving_an_instalment_onto_a_cancelled_one_s_date_is_allowed(schedule):
+    later = schedule.starts_on + timedelta(days=10)
+    cancelled = add_installment(schedule=schedule, due_on=later, amount=1_000_000)
+    cancel_installment(installment=cancelled)
+    moving = add_installment(schedule=schedule, due_on=schedule.starts_on, amount=2_000_000)
+
+    moved = update_installment(installment=moving, due_on=later)
+    assert moved.due_on == later
+
+
+def test_two_live_instalments_cannot_share_a_date_in_the_database(schedule):
+    add_installment(schedule=schedule, due_on=schedule.starts_on, amount=1_000_000)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ScheduledPayment.objects.create(
+            schedule=schedule, due_on=schedule.starts_on, amount=2_000_000
+        )
+
+
 def test_monthly_dates_do_not_walk_backwards_from_a_long_month(client_obj, leader):
     schedule = create_schedule(
         client=client_obj,

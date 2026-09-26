@@ -143,7 +143,9 @@ def add_installment(
     _assert_in_range(schedule, due_on)
     amount = _validated_amount(amount)
 
-    existing = schedule.installments.filter(due_on=due_on).first()
+    # A cancelled instalment no longer claims its date: cancelling one and
+    # adding the corrected one on the same day is how a plan is fixed.
+    existing = schedule.installments.filter(due_on=due_on, cancelled_at__isnull=True).first()
     if existing is not None:
         raise CrmError(
             f"This schedule already has an instalment on {due_on}.",
@@ -177,7 +179,8 @@ def update_installment(
 
     if due_on is not None and due_on != installment.due_on:
         _assert_in_range(schedule, due_on)
-        if schedule.installments.filter(due_on=due_on).exclude(pk=installment.pk).exists():
+        clash = schedule.installments.filter(due_on=due_on, cancelled_at__isnull=True)
+        if clash.exclude(pk=installment.pk).exists():
             raise CrmError(
                 f"This schedule already has an instalment on {due_on}.",
                 code="duplicate_due_date",
@@ -232,7 +235,10 @@ def generate_installments(
             f"Unknown cadence '{cadence}'. Use one of: {', '.join(CADENCES)}.",
             code="bad_cadence",
         )
-    if schedule.installments.exists():
+    # Cancelled instalments stay on the record but plan nothing, so they do
+    # not stand in the way — otherwise "cancel them before generating" would
+    # be advice that can never be followed.
+    if schedule.installments.filter(cancelled_at__isnull=True).exists():
         raise CrmError(
             "This schedule already has instalments. Cancel them before generating.",
             code="schedule_not_empty",

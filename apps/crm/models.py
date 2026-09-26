@@ -452,7 +452,13 @@ class ScheduledPayment(BaseModel):
             ),
             # One amount per date. A second tap on "add" is the same row, not a
             # duplicate instalment nobody notices until the totals are wrong.
-            models.UniqueConstraint(fields=["schedule", "due_on"], name="one_installment_per_date"),
+            # Partial: a cancelled instalment keeps its row for the record but
+            # gives up its date, so the corrected one can take it.
+            models.UniqueConstraint(
+                fields=["schedule", "due_on"],
+                condition=models.Q(cancelled_at__isnull=True),
+                name="one_installment_per_date",
+            ),
         ]
         indexes = [
             models.Index(fields=["schedule", "due_on"], name="crm_installment_due"),
