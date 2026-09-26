@@ -82,6 +82,7 @@ def _status_for(exc: CashboxError) -> int:
         "cashbox_closed",
         "reverse_at_source",
         "cashbox_not_empty",
+        "payment_reversed",
         "duplicate_name",
         "duplicate_reason",
     }

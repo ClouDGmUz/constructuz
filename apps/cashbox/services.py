@@ -406,6 +406,13 @@ def bank_client_payment(
             "Only a payment can be banked. Post the movement directly instead.",
             code="not_a_payment",
         )
+    if ledger_entry.is_reversed:
+        # The ledger says this money was never received; a drawer holding it
+        # would be holding cash no statement can explain.
+        raise CashboxError(
+            "That payment was reversed on the ledger, so there is nothing to bank.",
+            code="payment_reversed",
+        )
     # A banking row that was reversed has given the money back, so the payment
     # is free to go into another box — how a payment put in the wrong drawer
     # reaches the right one.

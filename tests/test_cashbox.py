@@ -1081,6 +1081,19 @@ def test_banking_the_same_payment_twice_is_a_conflict(api_client, team, leader, 
     assert response.data["error"]["code"] == "already_banked"
 
 
+def test_a_reversed_payment_cannot_be_banked(api_client, team, leader, box, client_obj):
+    entry = record_payment(client=client_obj, amount=UZS_5M, currency="UZS", actor=leader)
+    reverse_ledger_entry(entry=entry, actor=leader, reason="Cheque bounced")
+
+    url = reverse("cashbox:entry-bank-payment", kwargs={"team_pk": team.pk, "cashbox_pk": box.pk})
+    response = auth(api_client, leader).post(url, {"ledger_entry_id": str(entry.pk)})
+
+    # The ledger says the money never came; the drawer must not say otherwise.
+    assert response.status_code == 409
+    assert response.data["error"]["code"] == "payment_reversed"
+    assert balance(box) == Money(0, "UZS")
+
+
 def test_the_summary_reports_every_currency_and_every_box(api_client, team, leader, box, usd_box):
     record_income(cashbox=box, amount=UZS_5M, reason="other")
     record_income(cashbox=usd_box, amount=USD_2K, reason="other")
