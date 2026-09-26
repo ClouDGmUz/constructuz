@@ -95,7 +95,10 @@ def record_entry(
             )
         amount = total
 
-    amount = _validated_amount(amount)
+    # Goods that cost nothing — samples, a warranty replacement — still arrive
+    # on an invoice, so a priced invoice may total zero. Without lines an
+    # amount of nothing records nothing, and stays refused.
+    amount = _validated_amount(amount, allow_zero=bool(priced))
     currency = _validated_currency(currency)
 
     cashbox_entry = None
@@ -355,14 +358,14 @@ def _totals(queryset) -> dict[str, Money]:
     return {currency: Money(total, currency) for currency, total in totals.items()}
 
 
-def _validated_amount(amount) -> int:
+def _validated_amount(amount, *, allow_zero: bool = False) -> int:
     if amount is None:
         raise SupplierError(
             "Give an amount, or list the goods and let them add up.", code="bad_amount"
         )
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise SupplierError("Amounts are whole minor units.", code="bad_amount")
-    if amount <= 0:
+    if amount < 0 or (amount == 0 and not allow_zero):
         raise SupplierError("Amounts are given as a positive number.", code="bad_amount")
     return amount
 
