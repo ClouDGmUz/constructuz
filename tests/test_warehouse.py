@@ -614,3 +614,20 @@ def test_a_lapsed_team_reads_its_stock_and_cannot_move_it(api_client, team, lead
         format="json",
     )
     assert response.status_code == 402
+
+
+def test_warehouses_are_locked_in_primary_key_order(yard, site):
+    """Two transfers locking the same pair must take the locks in one order.
+
+    The order is the query's, so the test reads the SQL rather than the result.
+    """
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.warehouse.stock import _lock
+
+    with CaptureQueriesContext(connection) as ctx:
+        _lock([site, yard])
+
+    sql = ctx.captured_queries[-1]["sql"]
+    assert 'ORDER BY "warehouse_warehouse"."id" ASC' in sql

@@ -436,10 +436,17 @@ def team_stock(team) -> list[dict]:
 
 
 def _lock(warehouses) -> dict:
-    """Lock warehouses in primary-key order, so two transfers never deadlock."""
-    ids = sorted({w.pk for w in warehouses}, key=str)
-    locked = {w.pk: w for w in Warehouse.objects.select_for_update().filter(pk__in=ids)}
-    return {pk: locked[pk] for pk in ids}
+    """Lock warehouses in primary-key order, so two transfers never deadlock.
+
+    The order that matters is the one the database takes the locks in, which
+    is the query's ``ORDER BY`` — not any order the ids are held in here. The
+    model's default ordering is by name, which only happened to be safe
+    because names are unique per team; the explicit order does not depend on
+    that staying true.
+    """
+    ids = {w.pk for w in warehouses}
+    rows = Warehouse.objects.select_for_update().filter(pk__in=ids).order_by("pk")
+    return {w.pk: w for w in rows}
 
 
 def _ensure_available(warehouse: Warehouse, wanted: dict) -> None:
