@@ -144,11 +144,19 @@ def write_off(
     quantity,
     note: str = "",
     occurred_on: date | None = None,
+    building=None,
     actor=None,
 ) -> StockMovement:
-    """Goods that left without going anywhere: used on the job, broken, lost."""
+    """Goods that left without going anywhere: used on the job, broken, lost.
+
+    Naming a ``building`` is what makes the goods count as that building's
+    consumption against its material plan. Left out, they are simply gone —
+    broken in the van, lost on the way.
+    """
     _check_warehouse(warehouse.team, warehouse)
     _check_product(warehouse.team, product)
+    if building is not None and building.team_id != warehouse.team_id:
+        raise StockError("That building belongs to another team.", code="wrong_team")
     quantity = _validated_quantity(quantity)
     occurred_on = occurred_on or timezone.localdate()
     locked = _lock([warehouse])[warehouse.pk]
@@ -160,6 +168,7 @@ def write_off(
         quantity=-quantity,
         occurred_on=occurred_on,
         note=note,
+        building=building,
         actor=actor,
     )
 
@@ -336,6 +345,9 @@ def reverse_movement(
             currency=row.currency,
             reverses=row,
             reversal_reason=reason,
+            # Undoing a write-off gives the building its goods back, so the
+            # reversal carries the tag the consumption report sums over.
+            building_id=row.building_id,
             actor=actor,
         )
         for row in rows
@@ -358,6 +370,8 @@ def _append(
     transfer_from: StockMovement | None = None,
     reverses: StockMovement | None = None,
     reversal_reason: str = "",
+    building=None,
+    building_id=None,
     actor=None,
 ) -> StockMovement:
     """The one place a stock row is written."""
@@ -375,6 +389,7 @@ def _append(
         transfer_from=transfer_from,
         reverses=reverses,
         reversal_reason=reversal_reason,
+        building_id=building.pk if building is not None else building_id,
         created_by=actor,
     )
 

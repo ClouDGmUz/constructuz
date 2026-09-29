@@ -96,6 +96,20 @@ PAYABLE_MANAGE = "payable.manage"
 STOCK_VIEW = "stock.view"
 STOCK_MANAGE = "stock.manage"
 
+# What the team builds: sites, buildings, homes, layouts and the material plan.
+# A member reads all of it — the foreman is the one who needs to know which
+# floor is which layout and how much rebar the block is meant to take. Changing
+# the structure, the prices of a square metre or the norms is the leader's.
+ESTATE_VIEW = "estate.view"
+ESTATE_MANAGE = "estate.manage"
+
+# Selling homes: reservations and contracts. Leader only, like the client
+# ledger the contract is paid through — who bought which flat and for how much
+# is the company's money and a customer's private business. A team with a
+# sales manager grants `sale.view` and `sale.manage` to them here.
+SALE_VIEW = "sale.view"
+SALE_MANAGE = "sale.manage"
+
 # Money. Only the leader ever sees prices, invoices or payment state — a member
 # has no business knowing what the company pays, and no way to spend it.
 BILLING_VIEW = "billing.view"
@@ -134,6 +148,10 @@ ALL_CAPABILITIES = frozenset(
         PAYABLE_MANAGE,
         STOCK_VIEW,
         STOCK_MANAGE,
+        ESTATE_VIEW,
+        ESTATE_MANAGE,
+        SALE_VIEW,
+        SALE_MANAGE,
         BILLING_VIEW,
         BILLING_MANAGE,
         SMS_MANAGE,
@@ -144,7 +162,8 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     Role.LEADER: ALL_CAPABILITIES,
     # A member can see the team and who is in it, keep the client list up to
     # date, read the price list they quote from, and find the suppliers they
-    # buy from, and see how much of it is in the yard. Nothing else.
+    # buy from, see how much of it is in the yard, and see what is being built.
+    # Nothing else.
     Role.MEMBER: frozenset(
         {
             TEAM_VIEW,
@@ -155,6 +174,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
             PRODUCT_VIEW,
             SUPPLIER_VIEW,
             STOCK_VIEW,
+            ESTATE_VIEW,
         }
     ),
 }

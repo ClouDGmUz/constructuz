@@ -206,6 +206,19 @@ class StockMovement(AppendOnlyModel, BaseModel):
     )
     reversal_reason = models.CharField(max_length=255, blank=True)
 
+    # The building goods were used on. Only a write-off — or the reversal of
+    # one, which copies it — names a building, so what a building consumed is
+    # minus the sum of its tagged rows and nothing has to be kept in step.
+    # PROTECT: a building is archived, never deleted, and consumption that
+    # forgot where it went is a plan nobody can check.
+    building = models.ForeignKey(
+        "estate.Building",
+        related_name="stock_movements",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
+
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         related_name="stock_movements_created",
@@ -259,11 +272,18 @@ class StockMovement(AppendOnlyModel, BaseModel):
                 ),
                 name="stock_transfer_in_names_its_departure",
             ),
+            models.CheckConstraint(
+                condition=models.Q(building__isnull=True)
+                | models.Q(kind__in=["write_off", "reversal"]),
+                name="stock_only_consumption_names_a_building",
+            ),
         ]
         indexes = [
             # The count query, covered: one warehouse, one product, summed.
             models.Index(fields=["warehouse", "product", "occurred_on"], name="stock_on_hand"),
             models.Index(fields=["product", "occurred_on"], name="stock_product_history"),
+            # What one building consumed, summed per product.
+            models.Index(fields=["building", "product"], name="stock_building_use"),
         ]
 
     def __str__(self) -> str:

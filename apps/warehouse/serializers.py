@@ -126,6 +126,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
     product = serializers.SerializerMethodField()
     supplier = serializers.SerializerMethodField()
     counterpart = serializers.SerializerMethodField()
+    building = serializers.SerializerMethodField()
     unit_price = serializers.SerializerMethodField()
     cost = serializers.SerializerMethodField()
     currency = serializers.SerializerMethodField()
@@ -147,6 +148,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "supplier",
             "supplier_entry",
             "counterpart",
+            "building",
             "unit_price",
             "cost",
             "currency",
@@ -181,6 +183,11 @@ class StockMovementSerializer(serializers.ModelSerializer):
         arrival = getattr(obj, "transfer_to", None)
         return _ref(arrival.warehouse) if arrival is not None else None
 
+    @extend_schema_field({**_REF, "nullable": True})
+    def get_building(self, obj) -> dict | None:
+        """The building a write-off was used on, if it names one."""
+        return _ref(obj.building)
+
     @extend_schema_field(MinorUnitsField(allow_null=True))
     def get_unit_price(self, obj) -> int | None:
         return obj.unit_price if self.context.get("with_costs") else None
@@ -204,6 +211,11 @@ class WriteOffSerializer(serializers.Serializer):
         help_text="Where it went: used on the Chilonzor job, broken in the van.",
     )
     occurred_on = serializers.DateField(required=False)
+    building_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="The building the goods were used on; counts against its material plan.",
+    )
 
 
 class AdjustSerializer(serializers.Serializer):

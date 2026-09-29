@@ -74,6 +74,11 @@ LOCAL_APPS = [
     # Where goods sit and how many. After suppliers: a purchase line names the
     # payables row it arrived on, and the link is held on this side.
     "apps.warehouse",
+    # What the team builds and sells. After warehouse and crm: a building names
+    # its site warehouse, and a sale is paid through a client payment schedule.
+    # The stock book's building tag points back here, so the two apps' first
+    # migrations depend on each other in one direction each.
+    "apps.estate",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -240,6 +245,10 @@ SPECTACULAR_SETTINGS = {
         "ProductUnitEnum": "apps.products.models.ProductUnitChoices.choices",
         "SupplierEntryKindEnum": "apps.suppliers.models.SupplierEntryKindChoices.choices",
         "StockMovementKindEnum": "apps.warehouse.models.StockMovementKindChoices.choices",
+        "BuildingStageEnum": "apps.estate.models.BuildingStageChoices.choices",
+        "UnitKindEnum": "apps.estate.models.UnitKindChoices.choices",
+        "UnitStatusEnum": "apps.estate.models.UnitStatusChoices.choices",
+        "RoomKindEnum": "apps.estate.models.RoomKindChoices.choices",
         "SmsMessageStatusEnum": "apps.sms.models.SmsMessageStatus.choices",
         "SmsProviderStatusEnum": "apps.sms.models.SmsProviderStatus.choices",
         "PaymentReminderStatusEnum": "apps.crm.models.PaymentReminderStatus.choices",

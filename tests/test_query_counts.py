@@ -37,6 +37,7 @@ from apps.cashbox.services import (
 from apps.crm.ledger import add_installment, create_schedule, record_payment
 from apps.crm.models import LedgerEntryKind
 from apps.crm.services import add_contact, add_note, create_client
+from apps.estate import services as estate
 from apps.products.services import create_product
 from apps.sms.models import SmsMessage
 from apps.suppliers.ledger import record_entry as record_supplier_entry
@@ -46,6 +47,7 @@ from apps.teams.services import add_member_by_phone, create_team
 from apps.warehouse.services import create_warehouse
 from apps.warehouse.stock import adjust as stock_adjust
 from apps.warehouse.stock import transfer as stock_transfer
+from apps.warehouse.stock import write_off as stock_write_off
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
@@ -515,4 +517,97 @@ def test_a_client_balance_does_not_query_per_schedule(api_client, team, leader):
         seed,
         first=1,
         then=5,
+    )
+
+
+# --- estate -----------------------------------------------------------------
+
+
+def _block(team, leader):
+    site = estate.create_site(team=team, actor=leader, name="Sector 1")
+    building = estate.create_building(
+        team=team, actor=leader, site=site, name="Block A", floors=50, price_per_m2=UZS_1M
+    )
+    layout = estate.create_layout(team=team, name="2 rooms", area="65")
+    return building, layout
+
+
+def _flats(building, layout):
+    """``seed(n)``: add n more floors of two flats each, and sell one flat a floor."""
+    buyer = create_client(team=building.team, actor=None, name="Buyer")
+    floors = iter(range(1, 51))
+
+    def seed(n):
+        for _ in range(n):
+            floor = next(floors)
+            flats = estate.generate_units(
+                building=building,
+                floor_from=floor,
+                floor_to=floor,
+                layouts=[layout, layout],
+                numbering="by_floor",
+            )
+            estate.sell_unit(unit=flats[0], client=buyer)
+            estate.reserve_unit(unit=flats[1], client=buyer, reserved_until=date.today())
+
+    return seed
+
+
+def test_the_unit_list_does_not_query_per_home(api_client, team, leader):
+    """Status and price are annotations, not a query per row."""
+    building, layout = _block(team, leader)
+    assert_flat(
+        auth(api_client, leader),
+        reverse("estate:unit-list", kwargs={"team_pk": team.pk}),
+        _flats(building, layout),
+    )
+
+
+def test_the_chessboard_does_not_query_per_home(api_client, team, leader):
+    building, layout = _block(team, leader)
+    assert_flat(
+        auth(api_client, leader),
+        reverse("estate:building-chessboard", kwargs={"team_pk": team.pk, "pk": building.pk}),
+        _flats(building, layout),
+    )
+
+
+def test_the_building_summary_does_not_query_per_sale(api_client, team, leader):
+    building, layout = _block(team, leader)
+    assert_flat(
+        auth(api_client, leader),
+        reverse("estate:building-summary", kwargs={"team_pk": team.pk, "pk": building.pk}),
+        _flats(building, layout),
+    )
+
+
+def test_the_sales_list_does_not_query_per_contract(api_client, team, leader):
+    building, layout = _block(team, leader)
+    assert_flat(
+        auth(api_client, leader),
+        reverse("estate:sale-list", kwargs={"team_pk": team.pk}),
+        _flats(building, layout),
+    )
+
+
+def test_the_material_plan_does_not_query_per_product(api_client, team, leader):
+    building, layout = _block(team, leader)
+    estate.generate_units(building=building, floor_from=1, floor_to=3, layouts=[layout])
+    yard = create_warehouse(team=team, actor=leader, name="Main yard")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            product = create_product(
+                team=team, actor=leader, name=f"Material {next(counter)}", unit="kg", price=100
+            )
+            estate.set_norm(product=product, quantity="5", layout=layout)
+            estate.set_norm(product=product, quantity="7", building=building)
+            stock_adjust(warehouse=yard, product=product, counted=20)
+            stock_write_off(warehouse=yard, product=product, quantity=2, building=building)
+
+    assert_flat(
+        auth(api_client, leader),
+        reverse("estate:building-materials", kwargs={"team_pk": team.pk, "pk": building.pk}),
+        seed,
     )
