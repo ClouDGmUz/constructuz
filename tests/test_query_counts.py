@@ -611,3 +611,100 @@ def test_the_material_plan_does_not_query_per_product(api_client, team, leader):
         reverse("estate:building-materials", kwargs={"team_pk": team.pk, "pk": building.pk}),
         seed,
     )
+
+
+# --- reports ----------------------------------------------------------------
+
+
+def test_the_receivables_report_does_not_query_per_client(api_client, team, leader):
+    counter = iter(range(1000))
+    start = date.today() - timedelta(days=40)
+
+    def seed(n):
+        for _ in range(n):
+            client_obj = create_client(team=team, actor=leader, name=f"Debtor {next(counter)}")
+            schedule = create_schedule(
+                client=client_obj, actor=leader, starts_on=start, ends_on=start
+            )
+            add_installment(schedule=schedule, due_on=start, amount=UZS_1M)
+            record_payment(client=client_obj, amount=UZS_1M // 4, currency="UZS", actor=leader)
+
+    assert_flat(
+        auth(api_client, leader), reverse("reports:receivables", kwargs={"team_pk": team.pk}), seed
+    )
+
+
+def test_the_collections_report_does_not_query_per_instalment(api_client, team, leader):
+    client_obj = create_client(team=team, actor=leader, name="Buyer")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            day = date.today() - timedelta(days=60) + timedelta(days=17 * next(counter))
+            schedule = create_schedule(client=client_obj, actor=leader, starts_on=day, ends_on=day)
+            installment = add_installment(schedule=schedule, due_on=day, amount=UZS_1M)
+            record_payment(
+                client=client_obj, amount=UZS_1M, currency="UZS", installment=installment
+            )
+
+    assert_flat(
+        auth(api_client, leader), reverse("reports:collections", kwargs={"team_pk": team.pk}), seed
+    )
+
+
+def test_the_sales_report_does_not_query_per_sale_or_building(api_client, team, leader):
+    site = estate.create_site(team=team, name="Sector")
+    layout = estate.create_layout(team=team, name="Flat", area="50")
+    buyer = create_client(team=team, actor=leader, name="Buyer")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            building = estate.create_building(
+                team=team, site=site, name=f"Block {next(counter)}", floors=2, price_per_m2=UZS_1M
+            )
+            homes = estate.generate_units(
+                building=building, floor_from=1, floor_to=1, layouts=[layout, layout]
+            )
+            estate.sell_unit(unit=homes[0], client=buyer)
+
+    assert_flat(
+        auth(api_client, leader), reverse("reports:sales", kwargs={"team_pk": team.pk}), seed
+    )
+
+
+def test_the_payables_report_does_not_query_per_supplier(api_client, team, leader):
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            supplier = create_supplier(team=team, actor=leader, name=f"Merchant {next(counter)}")
+            record_supplier_entry(
+                supplier=supplier, kind="purchase", amount=UZS_1M, currency="UZS", actor=leader
+            )
+
+    assert_flat(
+        auth(api_client, leader), reverse("reports:payables", kwargs={"team_pk": team.pk}), seed
+    )
+
+
+def test_the_procurement_report_does_not_query_per_product(api_client, team, leader):
+    site = estate.create_site(team=team, name="Sector")
+    building = estate.create_building(team=team, site=site, name="Block", floors=3)
+    layout = estate.create_layout(team=team, name="Flat", area="50")
+    estate.generate_units(building=building, floor_from=1, floor_to=3, layouts=[layout])
+    yard = create_warehouse(team=team, actor=leader, name="Yard")
+    counter = iter(range(1000))
+
+    def seed(n):
+        for _ in range(n):
+            product = create_product(
+                team=team, actor=leader, name=f"Material {next(counter)}", unit="kg", price=100
+            )
+            estate.set_norm(product=product, quantity="5", layout=layout)
+            stock_adjust(warehouse=yard, product=product, counted=20)
+            stock_write_off(warehouse=yard, product=product, quantity=2, building=building)
+
+    assert_flat(
+        auth(api_client, leader), reverse("reports:procurement", kwargs={"team_pk": team.pk}), seed
+    )
