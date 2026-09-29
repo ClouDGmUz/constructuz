@@ -36,6 +36,7 @@ class WarehouseFilter(filters.FilterSet):
 class StockMovementFilter(filters.FilterSet):
     warehouse = filters.UUIDFilter(field_name="warehouse_id")
     product = filters.UUIDFilter(field_name="product_id")
+    building = filters.UUIDFilter(field_name="building_id")
     kind = filters.ChoiceFilter(choices=StockMovementKind.choices)
     occurred_after = filters.DateFilter(field_name="occurred_on", lookup_expr="gte")
     occurred_before = filters.DateFilter(field_name="occurred_on", lookup_expr="lte")

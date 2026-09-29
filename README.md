@@ -770,6 +770,92 @@ GET  .../warehouses/movements/?warehouse=<id>&product=<id>
 POST .../warehouses/movements/<id>/reverse/
 ```
 
+## Buildings and sales
+
+`apps/estate/` is what a team builds and who each home is sold to. A **site**
+("Sector 1") holds **buildings**; a building holds **units** — flats, shops,
+parking spaces — on its floors. A **layout** is a floor-plan type many homes
+share ("2 rooms, 65 m²", with its rooms described), so a block of forty
+identical flats is described once.
+
+```
+site ── building ── unit (floor, number, area, layout)
+          │  └─ floor rates       └─ reservation → sale ──▶ crm PaymentSchedule
+          └─ norms           layout ── rooms, norms
+```
+
+**A home's status is derived, never stored.** `withheld` beats `sold` (a live
+contract) beats `reserved` (a hold whose `reserved_until` has not passed)
+beats `open`. It is annotated in the same query as the listing, so filtering
+`?status=open` costs nothing extra, and a hold that ran out yesterday frees the
+flat this morning with no job having run.
+
+**A sale is a contract plus an ordinary payment schedule.** Selling a home
+snapshots its area and rate, takes off any discount, and writes the plan into
+the client ledger: the down payment due on signing, then N monthly instalments
+anchored to the signing day, the last one absorbing the rounding so the plan
+adds back to exactly the price. From there the ledger's machinery does the
+rest — `crm_post_due` raises the charges, payments and the cashbox record the
+money, reminders go out — none of it knowing a flat is involved.
+
+**Material norms are a plan; the stock book is what happened.** A norm says
+how much of a stock product one home of a layout uses, or one building uses
+whatever is inside it (foundation, roof). A write-off may name the building
+the goods were used on (`building_id`), and a building's consumption is minus
+the sum of its tagged rows — a reversed write-off gives the plan its goods back.
+
+### What is enforced
+
+- **One live contract per home, one open hold per home.** Selling and
+  reserving lock the home first and name the problem; `one_active_sale_per_unit`
+  and `one_open_reservation_per_unit` decide a race. Holding again for the same
+  client moves the date; for anyone else it is `409 unit_unavailable`. A home
+  held for a client is sold to that client through the hold.
+- **A signed price does not move.** `area`, `price_per_m2` and `list_price` on
+  a sale are what they were that day; raising the building's rate next month
+  changes the chessboard, not anybody's contract. The rate a sale uses is the
+  home's own, else its floor's, else the building's.
+- **One currency per building,** fixed once anything in it was sold
+  (`currency_locked`) — every rate and contract underneath was written in it.
+- **Cancelling a sale cancels only the plan.** Unposted instalments are
+  cancelled and the home goes back on the market; charges already raised and
+  payments already taken stay on the client's ledger, where a refund or a
+  credit is recorded by a person who decides the amount.
+- **Nothing is deleted.** `DELETE` archives, and is refused while it would
+  hide something live: a site with standing buildings (`site_not_empty`), a
+  building with homes sold or held (`building_has_sales`), a home sold or held
+  (`unit_not_open`). A building cannot shrink under its own top floor.
+- **Floors run 1 … N, basements −1 … −5.** No floor 0; a door number is unique
+  per building.
+- **Only a write-off, or its reversal, names a building**
+  (`stock_only_consumption_names_a_building`). A stocktake or a transfer is not
+  consumption.
+- **A member sees what is built, never who bought it.** `estate.view` is on the
+  member's side — the foreman needs the layouts and the material plan.
+  `estate.manage`, `sale.view` and `sale.manage` are the leader's: a member's
+  chessboard shows a flat as sold, with the buyer left null, and the summary's
+  money is empty for them.
+- **Reads survive a lapsed licence**; selling and building do not.
+
+```
+POST .../estate/sites/                          # {"name": "Sector 1"}
+POST .../estate/buildings/                      # {"site_id", "name": "Block A", "floors": 9,
+                                                #  "price_per_m2": 800000000, "currency": "UZS"}
+POST .../estate/layouts/                        # {"name": "2 rooms", "area": "65.00", "rooms_count": 2,
+                                                #  "rooms": [{"name": "Kitchen", "kind": "kitchen", "area": "12"}]}
+POST .../estate/buildings/<id>/generate-units/  # {"floor_from": 1, "floor_to": 9,
+                                                #  "layout_ids": [A, B, B, A], "numbering": "by_floor"}
+POST .../estate/buildings/<id>/floor-rates/     # {"floor": 9, "price_per_m2": 900000000}
+GET  .../estate/buildings/<id>/chessboard/      # floors top-down, homes with status and price
+POST .../estate/units/<id>/reserve/             # {"client_id", "reserved_until": "2026-10-15"}
+POST .../estate/units/<id>/sell/                # {"client_id", "discount": 0, "down_payment": 1560000000,
+                                                #  "months": 24, "number": "A-12"}
+GET  .../estate/buildings/<id>/summary/         # homes by status; contracted, collected, overdue
+POST .../estate/layouts/<id>/norms/             # {"product_id": "<cement>", "quantity": "150"}
+POST .../warehouses/<id>/write-off/             # {..., "building_id": "<block>"}
+GET  .../estate/buildings/<id>/materials/       # planned, used, in stock, to buy — per product
+```
+
 ## Payment reminders
 
 `apps/crm/reminders.py` texts a client before and after an instalment falls
@@ -1046,8 +1132,9 @@ apps/
   products/         # the price list: what the team sells and for how much
   suppliers/        # who the team buys from, and the payables book
   warehouse/        # where goods sit: warehouses and the stock book
+  estate/           # sites, buildings, homes, layouts; reservations, sales, norms
   ops/              # the staff-only operator console
-tests/              # 676 tests
+tests/              # 851 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures
 ```
 
@@ -1172,6 +1259,17 @@ python manage.py tg_poll
 | POST | `/api/v1/teams/<id>/warehouses/transfer/` | leader | Move goods between two warehouses |
 | GET | `/api/v1/teams/<id>/warehouses/movements/` | member | The stock book; costs for the leader only |
 | POST | `/api/v1/teams/<id>/warehouses/movements/<id>/reverse/` | leader | Correct a row by posting its opposite |
+| GET/POST | `/api/v1/teams/<id>/estate/sites/` | member/leader | Sites · add one |
+| GET/POST | `/api/v1/teams/<id>/estate/buildings/` | member/leader | Buildings · add one |
+| POST | `/api/v1/teams/<id>/estate/buildings/<id>/generate-units/` | leader | Lay out a block's homes in one call |
+| GET | `/api/v1/teams/<id>/estate/buildings/<id>/chessboard/` | member | The sales grid; buyers for the leader only |
+| GET | `/api/v1/teams/<id>/estate/buildings/<id>/summary/` | member | Homes by status; money for the leader only |
+| GET | `/api/v1/teams/<id>/estate/buildings/<id>/materials/` | member | Material plan against what was used |
+| GET/POST | `/api/v1/teams/<id>/estate/layouts/` | member/leader | Floor-plan types, rooms, norms |
+| GET/POST | `/api/v1/teams/<id>/estate/units/` | member/leader | Homes with derived status and price |
+| POST | `/api/v1/teams/<id>/estate/units/<id>/reserve/` | leader | Hold a home for a client |
+| POST | `/api/v1/teams/<id>/estate/units/<id>/sell/` | leader | Contract + payment schedule in the ledger |
+| GET | `/api/v1/teams/<id>/estate/sales/` | leader | Contracts · `POST .../<id>/cancel/` |
 | GET | `/api/v1/ops/overview/` · `/revenue/` | **staff** | MRR, owed, what needs chasing |
 | GET | `/api/v1/ops/subscriptions/` | **staff** | Every tenant's licence |
 | GET | `/api/v1/ops/invoices/` | **staff** | Every invoice |

@@ -24,6 +24,7 @@ from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.estate.models import Building
 from apps.products.models import Product
 from apps.teams.roles import PAYABLE_VIEW, STOCK_MANAGE, STOCK_VIEW
 from apps.teams.viewsets import TeamScopedViewSet
@@ -84,6 +85,7 @@ MOVEMENT_RELATED = (
     "supplier_entry__supplier",
     "transfer_from__warehouse",
     "transfer_to__warehouse",
+    "building",
 )
 
 
@@ -228,6 +230,11 @@ class WarehouseViewSet(_StockViewSet):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         product = self._product(data.pop("product_id"))
+        building_id = data.pop("building_id", None)
+        if building_id is not None:
+            data["building"] = get_object_or_404(
+                Building.objects.for_team(self.get_team()), pk=building_id
+            )
         try:
             movement = stock.write_off(
                 warehouse=warehouse, product=product, actor=request.user, **data
