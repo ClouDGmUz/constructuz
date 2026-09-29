@@ -34,6 +34,9 @@ urlpatterns = [
     path("teams/<uuid:team_pk>/warehouses/", include("apps.warehouse.urls")),
     # What the team builds and sells: sites, buildings, homes, and contracts.
     path("teams/<uuid:team_pk>/estate/", include("apps.estate.urls")),
+    # Team-wide reports across the books: receivables, collections, sales,
+    # payables and procurement.
+    path("teams/<uuid:team_pk>/reports/", include("apps.reports.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),

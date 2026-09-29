@@ -856,6 +856,39 @@ POST .../warehouses/<id>/write-off/             # {..., "building_id": "<block>"
 GET  .../estate/buildings/<id>/materials/       # planned, used, in stock, to buy — per product
 ```
 
+## Reports
+
+`apps/reports/` answers the questions that cross clients, buildings and
+suppliers — the ones no single screen answers. No models: every figure is
+summed from the books the other apps write, per currency, never across.
+
+| Report | Question | Capability |
+|---|---|---|
+| `receivables/` | Who owes, and how late: current, 1–30, 31–60, 61–90, 90+ days | `ledger.view` |
+| `collections/` | Per month: what fell due, what came in, what is still to come | `ledger.view` |
+| `sales/` | Homes sold per month (count, m², value, average per m²); unsold stock per building | `sale.view` |
+| `payables/` | What is owed each supplier today; bought and paid in the window | `payable.view` |
+| `procurement/` | Materials across unfinished buildings: planned, used, in stock, to buy | `estate.view` |
+
+### What is enforced
+
+- **Aging is first in, first out.** Each late, unsettled instalment goes in
+  the bucket for its days late. A payment that named no instalment still pays
+  the oldest debt, so when late instalments exceed what the client owes, the
+  excess comes off the oldest buckets first; the buckets never add up to more
+  than the debt.
+- **A missed sweep does not shrink a debt.** An instalment already due but not
+  yet posted by `crm_post_due` counts as owed.
+- **Reversed rows count as nothing.** Collected, bought and paid are each net
+  of their own reversals.
+- **A cancelled sale is counted apart** from the month's sales, not netted.
+- **Stock is counted once.** Procurement sums the plans of every live building
+  not yet completed against the team's stock once, not once per building.
+- **`?export=xlsx`** answers any report as a workbook: typed columns, money
+  in major units beside its currency.
+- **`since` / `until`** default to the last twelve months; a malformed date is
+  a 400, never "no filter".
+
 ## Payment reminders
 
 `apps/crm/reminders.py` texts a client before and after an instalment falls
@@ -1133,6 +1166,7 @@ apps/
   suppliers/        # who the team buys from, and the payables book
   warehouse/        # where goods sit: warehouses and the stock book
   estate/           # sites, buildings, homes, layouts; reservations, sales, norms
+  reports/          # receivables, collections, sales, payables, procurement
   ops/              # the staff-only operator console
 tests/              # 851 tests
 conftest.py         # api_client / user / telegram_user / bot fixtures

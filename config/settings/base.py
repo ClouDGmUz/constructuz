@@ -79,6 +79,9 @@ LOCAL_APPS = [
     # The stock book's building tag points back here, so the two apps' first
     # migrations depend on each other in one direction each.
     "apps.estate",
+    # Read-only reports across the books above. No models: every figure is
+    # summed from the ledgers, schedules, sales and stock the other apps write.
+    "apps.reports",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
