@@ -82,6 +82,9 @@ LOCAL_APPS = [
     # Read-only reports across the books above. No models: every figure is
     # summed from the ledgers, schedules, sales and stock the other apps write.
     "apps.reports",
+    # The vendor hub's licence for each team. After teams and billing: the
+    # paywall asks it when BILLING_SOURCE is "hub".
+    "apps.vendor",
     # The staff-only operator console. Reads across every tenant, so it comes
     # last and depends on the others rather than the other way round.
     "apps.ops",
@@ -373,6 +376,23 @@ BILLING_MANUAL_INSTRUCTIONS = env(
         "reference. Access opens once the payment is confirmed."
     ),
 )
+
+# --- Vendor hub ------------------------------------------------------------
+
+# Who the paywall asks. "local": the subscriptions above, as before. "hub": the
+# signed licence the vendor hub delivers per team (apps/vendor). Run with
+# "local" while the hub's licences arrive and the shadow log stays quiet, then
+# flip. See apps/vendor/services.py.
+BILLING_SOURCE = env("BILLING_SOURCE", default="local")
+# Shared with the hub's Installation record; signs every hub -> product call.
+# Empty means the vendor endpoints refuse everything.
+VENDOR_SECRET = env("VENDOR_SECRET", default="")
+# Base64 Ed25519 public key from the hub's `licence_keygen`. Public by design.
+VENDOR_PUBLIC_KEY = env("VENDOR_PUBLIC_KEY", default="")
+# How long a team the hub has not licensed yet may work, counted from creation.
+VENDOR_TRIAL_DAYS = env.int("VENDOR_TRIAL_DAYS", 14)
+# Shown to the hub as the deployed version (set to the git SHA at deploy).
+APP_VERSION = env("APP_VERSION", default="")
 
 # --- SMS -------------------------------------------------------------------
 

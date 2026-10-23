@@ -214,6 +214,30 @@ Or select the invoice in the admin and use **Mark as paid** — same code path,
 same idempotency, recorded with an `admin:` reference so it is never later
 mistaken for a gateway confirmation.
 
+## The vendor hub
+
+Billing is moving out of this product into the vendor hub
+(`ClouDGmUz/vendor-hub`, contract in its `docs/CONTRACT.md`). The hub owns
+plans, prices, Payme and every team's balance; this product keeps only
+`apps/vendor`, which stores the licence the hub signs for each team and lets
+the paywall decide from it.
+
+- `GET /api/v1/vendor/status` and `PUT /api/v1/vendor/licences/<team>` are for
+  the hub only. Every call is HMAC-signed with `VENDOR_SECRET`; licences are
+  Ed25519-signed and checked with `VENDOR_PUBLIC_KEY`, so a row edited in this
+  database cannot open a team. An older serial is refused (409).
+- `BILLING_SOURCE` picks who the paywall asks. `local` (default) is the
+  in-product billing above, unchanged. While it is `local` and a public key is
+  set, every paywall check also logs `vendor shadow: …` when the hub's licence
+  would decide differently. Once that log stays quiet, set `hub`.
+- Under `hub`: a team with no paid licence rides `VENDOR_TRIAL_DAYS` (14) from
+  creation; after `valid_until` it keeps working for the licence's
+  `grace_days`, then writes answer 402. The seat quota is the plan's
+  `limits.seats` (no key = unlimited). `GET …/entitlement/` gains `source`
+  and `account_id` (the `CON-0001` payment id to pay into).
+- `/status` also reports each team's local subscription, so the hub can import
+  existing customers before the switch.
+
 ## The operator console
 
 `apps/ops` is the staff-only side — the API the `/ops` screens in the frontend
