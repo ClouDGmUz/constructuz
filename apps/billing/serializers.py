@@ -168,14 +168,25 @@ class InvoiceWithCheckoutSerializer(serializers.Serializer):
 class EntitlementSerializer(serializers.Serializer):
     """The paywall's own answer, for a client that only wants a yes or no."""
 
+    source = serializers.ChoiceField(
+        choices=["local", "hub"],
+        read_only=True,
+        help_text="Who decided: in-product billing or the vendor hub's licence.",
+    )
+    account_id = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="Vendor hub payment id (CON-0001) to pay into; null under local billing.",
+    )
     active = serializers.BooleanField(read_only=True)
     enforced = serializers.BooleanField(read_only=True)
     status = serializers.CharField(read_only=True)
     reason = serializers.CharField(read_only=True, allow_blank=True)
     plan = serializers.CharField(read_only=True, allow_null=True)
-    seats = serializers.IntegerField(read_only=True)
+    # Null under the hub when the plan sets no seat limit.
+    seats = serializers.IntegerField(read_only=True, allow_null=True)
     seats_used = serializers.IntegerField(read_only=True)
-    seats_available = serializers.IntegerField(read_only=True)
+    seats_available = serializers.IntegerField(read_only=True, allow_null=True)
     expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
     days_remaining = serializers.IntegerField(read_only=True, allow_null=True)
 

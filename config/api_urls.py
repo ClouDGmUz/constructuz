@@ -39,6 +39,8 @@ urlpatterns = [
     path("teams/<uuid:team_pk>/reports/", include("apps.reports.urls")),
     path("billing/", include("apps.billing.urls")),
     path("ops/", include("apps.ops.urls")),
+    # The vendor hub's signed calls (status, licence delivery). Not for clients.
+    path("vendor/", include("apps.vendor.urls")),
     path("me/teams/", MyMembershipsView.as_view(), name="my-teams"),
     # The dashboard's two reads. Cross-team on purpose: see apps/crm/me_views.py.
     path("me/clients/", MyClientsView.as_view(), name="my-clients"),

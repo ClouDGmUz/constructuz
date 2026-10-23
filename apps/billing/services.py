@@ -91,9 +91,14 @@ def entitlement(team) -> dict:
     subscription: it is cheap, and it is the same computation the server
     enforces with, so the two cannot disagree.
     """
+    if settings.BILLING_SOURCE == "hub":
+        return _hub_entitlement(team)
+
     subscription = subscription_for(team)
     if subscription is None:
         return {
+            "source": "local",
+            "account_id": None,
             "active": not settings.BILLING_ENFORCED,
             "enforced": settings.BILLING_ENFORCED,
             "status": "none",
@@ -108,6 +113,8 @@ def entitlement(team) -> dict:
 
     usable = subscription.is_usable
     return {
+        "source": "local",
+        "account_id": None,
         "active": usable or not settings.BILLING_ENFORCED,
         "enforced": settings.BILLING_ENFORCED,
         "status": subscription.status,
@@ -119,6 +126,68 @@ def entitlement(team) -> dict:
         "expires_at": subscription.effective_end,
         "days_remaining": subscription.days_remaining,
     }
+
+
+# --- the vendor hub as the source (BILLING_SOURCE = "hub") ------------------
+#
+# Imported inside the functions: apps.vendor depends on teams and billing, and
+# billing must stay importable without it while local billing is still the
+# default.
+
+
+def _hub_entitlement(team) -> dict:
+    from apps.vendor.services import hub_state, seats_used
+
+    state = hub_state(team)
+    used = seats_used(team)
+    limit = state["seat_limit"]
+    end = state["ends_at"]
+    return {
+        "source": "hub",
+        "account_id": state["account_id"],
+        "active": state["usable"] or not settings.BILLING_ENFORCED,
+        "enforced": settings.BILLING_ENFORCED,
+        "status": state["state"],
+        "reason": "" if state["usable"] else state["state"],
+        "plan": state["plan"],
+        "seats": limit,
+        "seats_used": used,
+        "seats_available": None if limit is None else max(0, limit - used),
+        "expires_at": end,
+        "days_remaining": None if end is None else max(0, (end - timezone.now()).days),
+    }
+
+
+def _assert_hub_active(team) -> None:
+    from apps.vendor.services import hub_state
+
+    state = hub_state(team)
+    if state["usable"]:
+        return
+    if state["state"] == "suspended":
+        raise PaymentRequired("This team has been suspended. Contact support.", code="suspended")
+    payment_id = f" Pay to {state['account_id']}." if state["account_id"] else ""
+    raise PaymentRequired(f"This team's licence has expired.{payment_id}", code="expired")
+
+
+def _assert_hub_seat(team, additional: int) -> None:
+    from apps.vendor.services import hub_state, seats_used
+
+    limit = hub_state(team)["seat_limit"]
+    if limit is None:
+        return
+    used = seats_used(team)
+    if limit - used < additional:
+        raise SeatLimitReached(
+            f"This team's plan covers {limit} seat(s) and is using {used}. "
+            "Move to a larger plan to add someone.",
+        )
+
+
+def _shadow(team, local_usable: bool) -> None:
+    from apps.vendor.services import shadow_compare
+
+    shadow_compare(team, local_usable)
 
 
 def _lapse_reason(subscription: Subscription) -> str:
@@ -141,8 +210,12 @@ def assert_team_active(team) -> None:
     """
     if not settings.BILLING_ENFORCED:
         return
+    if settings.BILLING_SOURCE == "hub":
+        _assert_hub_active(team)
+        return
 
     subscription = subscription_for(team)
+    _shadow(team, subscription is not None and subscription.is_usable)
     if subscription is None:
         raise SubscriptionRequired(
             "This team has no subscription. The team leader must buy a licence first."
@@ -166,6 +239,9 @@ def assert_seat_available(team, *, additional: int = 1) -> None:
         return
 
     assert_team_active(team)
+    if settings.BILLING_SOURCE == "hub":
+        _assert_hub_seat(team, additional)
+        return
     subscription = subscription_for(team)
     if subscription is None:  # pragma: no cover - assert_team_active raised
         return
