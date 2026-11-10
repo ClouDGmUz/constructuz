@@ -527,14 +527,14 @@ def apply_invoice(invoice: Invoice) -> Subscription:
         subscription.status = Subscription.Status.ACTIVE
         subscription.trial_end = None
         fields.append("trial_end")
-    elif subscription.status in {
-        Subscription.Status.INCOMPLETE,
-        Subscription.Status.PAST_DUE,
-    }:
+    elif (
+        subscription.status in {Subscription.Status.INCOMPLETE, Subscription.Status.PAST_DUE}
         # A seats-only invoice does not buy time, so it can only revive a
         # subscription that still has period left on it.
-        if subscription.current_period_end and subscription.current_period_end > now:
-            subscription.status = Subscription.Status.ACTIVE
+        and subscription.current_period_end
+        and subscription.current_period_end > now
+    ):
+        subscription.status = Subscription.Status.ACTIVE
 
     subscription.save(update_fields=sorted(set(fields)))
 
