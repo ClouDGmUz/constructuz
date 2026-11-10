@@ -66,6 +66,47 @@ def chessboard(building: Building, *, today: date | None = None, with_buyers: bo
     }
 
 
+def collected_by_sale(sales) -> dict:
+    """Sale id to what has been paid against that contract's instalments.
+
+    The same rule as a building's ``collected``, contract by contract, so the
+    two can never disagree: each instalment counts what was settled against it
+    up to its own amount, cancelled instalments are left out, and a payment
+    that named no instalment is not placed on any flat. Not the client's
+    ledger balance — a buyer of two homes has one balance and two contracts.
+
+    Two queries for any number of sales, so a page of contracts is not one
+    query per row.
+    """
+    installments = _live_installments(sales)
+    settled = _settled(installments)
+    collected: dict = defaultdict(int)
+    for pk, amount, sale_id in installments.values_list("pk", "amount", "schedule__sale"):
+        collected[sale_id] += _paid(settled, pk, amount)
+    return dict(collected)
+
+
+def _live_installments(sales):
+    return ScheduledPayment.objects.filter(schedule__sale__in=sales, cancelled_at__isnull=True)
+
+
+def _settled(installments) -> dict:
+    """Instalment id to the signed sum settled against it, the charge itself left out."""
+    return dict(
+        LedgerEntry.objects.filter(installment__in=installments)
+        .exclude(kind=LedgerEntryKind.CHARGE)
+        .values_list("installment_id")
+        .annotate(total=Sum("amount"))
+        .order_by()
+    )
+
+
+def _paid(settled: dict, pk, amount: int) -> int:
+    # Credits are stored negative; flip back to what was paid, never more than
+    # the instalment itself and never below nothing.
+    return max(min(-(settled.get(pk) or 0), amount), 0)
+
+
 def building_summary(building: Building, *, today: date | None = None) -> dict:
     """Homes by status, and the money the sold ones stand for, per currency.
 
@@ -99,27 +140,18 @@ def building_summary(building: Building, *, today: date | None = None) -> dict:
             "overdue": 0,
         }
 
-    installments = ScheduledPayment.objects.filter(
-        schedule__sale__in=sales, cancelled_at__isnull=True
-    )
-    settled = dict(
-        LedgerEntry.objects.filter(installment__in=installments)
-        .exclude(kind=LedgerEntryKind.CHARGE)
-        .values_list("installment_id")
-        .annotate(total=Sum("amount"))
-        .order_by()
-    )
+    installments = _live_installments(sales)
+    settled = _settled(installments)
     for pk, amount, due_on, currency in installments.values_list(
         "pk", "amount", "due_on", "schedule__currency"
     ):
         bucket = money.get(currency)
         if bucket is None:
             continue
-        # Credits are stored negative; flip back to what was paid.
-        paid = min(-(settled.get(pk) or 0), amount)
-        bucket["collected"] += max(paid, 0)
+        paid = _paid(settled, pk, amount)
+        bucket["collected"] += paid
         if due_on < today:
-            bucket["overdue"] += amount - max(paid, 0)
+            bucket["overdue"] += amount - paid
 
     return {
         "building": building,
