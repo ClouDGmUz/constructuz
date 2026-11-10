@@ -695,6 +695,18 @@ class SaleViewSet(_EstateViewSet):
             return Sale.objects.none()
         return Sale.objects.for_team(self.get_team()).select_related(*SALE_RELATED)
 
+    def list(self, request, *args, **kwargs):
+        # What each contract has collected is read for the whole page at once
+        # and handed to the serializer, rather than asked row by row.
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        rows = page if page is not None else list(queryset)
+        context = {**self.get_serializer_context(), "collected": reports.collected_by_sale(rows)}
+        serializer = self.get_serializer(rows, many=True, context=context)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
     @extend_schema(
         request=CancelSaleSerializer,
         responses={200: SaleSerializer},

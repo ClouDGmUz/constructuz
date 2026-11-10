@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -37,6 +38,7 @@ from .models import (
     UnitStatus,
     list_price,
 )
+from .reports import collected_by_sale
 
 _AREA = {"max_digits": 9, "decimal_places": AREA_PLACES}
 _QUANTITY = {"max_digits": 14, "decimal_places": NORM_PLACES}
@@ -502,6 +504,8 @@ class SaleSerializer(serializers.ModelSerializer):
     down_payment = MinorUnitsField()
     is_cancelled = serializers.BooleanField(read_only=True)
     created_by = UserSerializer(read_only=True)
+    collected = serializers.SerializerMethodField()
+    outstanding = serializers.SerializerMethodField()
 
     class Meta:
         model = Sale
@@ -518,6 +522,8 @@ class SaleSerializer(serializers.ModelSerializer):
             "price",
             "currency",
             "down_payment",
+            "collected",
+            "outstanding",
             "months",
             "schedule",
             "note",
@@ -536,6 +542,25 @@ class SaleSerializer(serializers.ModelSerializer):
     @extend_schema_field(_REF)
     def get_client(self, obj) -> dict:
         return _ref(obj.client)
+
+    def _collected(self, obj) -> int:
+        # A list passes every row's figure in at once (two queries a page);
+        # a single contract — its detail, its signing, its cancelling — asks
+        # for its own.
+        known = self.context.get("collected")
+        if known is None:
+            known = collected_by_sale([obj])
+        return known.get(obj.pk, 0)
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_collected(self, obj) -> int:
+        """Minor units paid against this contract's instalments."""
+        return self._collected(obj)
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_outstanding(self, obj) -> int:
+        """Minor units of the price not yet paid against its instalments."""
+        return max(obj.price - self._collected(obj), 0)
 
 
 class CancelSaleSerializer(serializers.Serializer):

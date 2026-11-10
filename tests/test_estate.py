@@ -22,7 +22,7 @@ from apps.crm.models import LedgerEntry, ScheduledPayment
 from apps.crm.services import archive_client, create_client
 from apps.estate import services
 from apps.estate.models import Reservation, Sale, Unit, UnitStatus
-from apps.estate.reports import building_summary, chessboard
+from apps.estate.reports import building_summary, chessboard, collected_by_sale
 from apps.estate.services import EstateError
 from apps.teams.roles import Role
 from apps.teams.services import add_member_by_phone, create_team
@@ -295,6 +295,56 @@ def test_the_plan_is_an_ordinary_ledger_schedule(flat, buyer):
     assert uzs["outstanding"] == sale.price - 1_000_000
     month = sale.schedule.installments.get(due_on=date(2026, 2, 10))
     assert uzs["overdue"] == month.amount
+
+
+def test_a_contract_knows_what_was_paid_against_it_not_the_clients_balance(
+    block, flat, two_room, buyer
+):
+    """Two homes, one buyer: each contract counts only its own instalments."""
+    other = services.create_unit(building=block, floor=4, number="13", layout=two_room)
+    first = services.sell_unit(
+        unit=flat, client=buyer, signed_on=date(2026, 1, 10), down_payment=1_000_000, months=3
+    )
+    second = services.sell_unit(unit=other, client=buyer, signed_on=date(2026, 1, 10))
+    post_due_installments(today=date(2026, 1, 10))
+    down = first.schedule.installments.get(due_on=date(2026, 1, 10))
+    record_payment(
+        client=buyer,
+        amount=down.amount,
+        currency="UZS",
+        installment=down,
+        occurred_on=date(2026, 1, 10),
+    )
+    # Paid without naming an instalment: the ledger cannot put it on a flat.
+    record_payment(client=buyer, amount=500_000, currency="UZS", occurred_on=date(2026, 1, 11))
+
+    collected = collected_by_sale([first, second])
+    assert collected.get(first.pk) == 1_000_000
+    assert collected.get(second.pk, 0) == 0
+
+
+def test_the_sales_list_says_what_each_contract_has_collected(
+    api_client, team, leader, flat, buyer
+):
+    sale = services.sell_unit(
+        unit=flat, client=buyer, signed_on=date(2026, 1, 10), down_payment=1_000_000, months=3
+    )
+    post_due_installments(today=date(2026, 1, 10))
+    down = sale.schedule.installments.get(due_on=date(2026, 1, 10))
+    record_payment(
+        client=buyer,
+        amount=400_000,
+        currency="UZS",
+        installment=down,
+        occurred_on=date(2026, 1, 10),
+    )
+
+    api_client.force_authenticate(leader)
+    (row,) = api_client.get(url("sale-list", team)).json()["results"]
+    assert row["collected"] == 400_000
+    assert row["outstanding"] == sale.price - 400_000
+    detail = api_client.get(url("sale-detail", team, pk=sale.pk)).json()
+    assert (detail["collected"], detail["outstanding"]) == (row["collected"], row["outstanding"])
 
 
 def test_a_signed_price_does_not_move_with_the_buildings_rate(block, flat, buyer):
