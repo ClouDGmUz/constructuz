@@ -234,3 +234,141 @@ def test_local_billing_still_decides_and_disagreement_is_logged(team, caplog):
         assert_team_active(team)
     assert "vendor shadow" in caplog.text
     assert entitlement(team)["source"] == "local"
+
+
+# --- the account page: balance, top-ups and plans -------------------------
+
+ACCOUNT_FIELDS = {
+    "balance": 5_000_000,
+    "price": 20_000_000,
+    "period_months": 1,
+    "plan_name": "Team",
+    "payme": {
+        "checkout_url": "https://checkout.paycom.uz",
+        "merchant": "m1",
+        "account_field": "id",
+    },
+    "click": {"pay_url": "https://my.click.uz/services/pay", "service_id": 7, "merchant_id": 9},
+    "atmos": {"topup_url": "https://hub.example/atmos/CON-0001"},
+    "switch_url": "https://hub.example/switch/abc",
+    "plans": [
+        {
+            "code": "team",
+            "name": "Team",
+            "price": 20_000_000,
+            "period_months": 1,
+            "limits": {"seats": 5},
+            "modules": [],
+        },
+        {
+            "code": "pro",
+            "name": "Pro",
+            "price": 540_000_000,
+            "period_months": 12,
+            "limits": {},
+            "modules": ["sms"],
+        },
+    ],
+    "history": [
+        {
+            "at": "2026-11-01T00:00:00Z",
+            "kind": "payment",
+            "source": "payme",
+            "amount": 25_000_000,
+            "balance": 25_000_000,
+            "note": "",
+            "receipt_url": "https://hub.example/r/1.pdf",
+        },
+    ],
+}
+
+
+def account_url(team):
+    return f"/api/v1/billing/teams/{team.pk}/hub/"
+
+
+def store(team, **fields):
+    TeamLicence.objects.create(
+        team=team, serial=1, token=licence_token(team, **fields), status="active"
+    )
+
+
+@HUB_ENFORCED
+def test_leader_sees_balance_top_ups_and_can_switch_plans(auth_client, team):
+    store(team, **ACCOUNT_FIELDS)
+    data = auth_client.get(account_url(team)).json()
+
+    assert data["balance"] == 5_000_000 and data["account_id"] == "CON-0001"
+    payme = data["pay_links"]["payme"]
+    assert [row["periods"] for row in payme] == [1, 3, 6, 12]
+    assert payme[2]["amount"] == 120_000_000
+    decoded = base64.b64decode(payme[0]["url"].rsplit("/", 1)[1]).decode()
+    assert decoded == "m=m1;ac.id=CON-0001;a=20000000;l=uz"
+    assert "transaction_param=CON-0001" in data["pay_links"]["click"][0]["url"]
+    assert "amount=200000.00" in data["pay_links"]["click"][0]["url"]
+    assert data["pay_links"]["atmos"][0]["url"].endswith("?amount=20000000")
+    assert data["topup_methods"] == ["payme", "click", "atmos"]
+
+    plans = {plan["code"]: plan for plan in data["plans"]}
+    # The plan already held is not offered as a switch; the other one is.
+    assert plans["team"]["current"] and plans["team"]["switch_url"] is None
+    assert plans["pro"]["switch_url"] == "https://hub.example/switch/abc?plan=pro"
+    assert plans["pro"]["monthly_price"] == 45_000_000 and plans["pro"]["seats"] is None
+    assert data["history"][0]["receipt_url"] == "https://hub.example/r/1.pdf"
+
+
+@HUB_ENFORCED
+def test_scheduled_downgrade_can_be_called_off_from_the_current_plan(auth_client, team):
+    pending = {"code": "basic", "name": "Basic", "from": "2026-12-31T00:00:00Z"}
+    store(team, **ACCOUNT_FIELDS, pending_plan=pending)
+    data = auth_client.get(account_url(team)).json()
+    assert data["pending_plan"]["starts"].startswith("2026-12-31")
+    current = next(plan for plan in data["plans"] if plan["current"])
+    assert current["switch_url"].endswith("?plan=team")
+
+
+@HUB_ENFORCED
+def test_providers_the_hub_leaves_out_get_no_links(auth_client, team):
+    store(team, **{**ACCOUNT_FIELDS, "payme": None, "click": None})
+    data = auth_client.get(account_url(team)).json()
+    assert data["pay_links"]["payme"] == [] and data["pay_links"]["click"] == []
+    assert data["topup_methods"] == ["atmos"]
+
+
+@HUB_ENFORCED
+def test_any_amount_top_up_link(auth_client, team):
+    store(team, **ACCOUNT_FIELDS)
+    url = account_url(team) + "pay-link/"
+    response = auth_client.get(url, {"method": "payme", "amount": "150000", "lang": "ru"})
+    assert response.status_code == 200
+    decoded = base64.b64decode(response.json()["url"].rsplit("/", 1)[1]).decode()
+    assert decoded == "m=m1;ac.id=CON-0001;a=15000000;l=ru"
+
+    assert auth_client.get(url, {"method": "payme", "amount": "10"}).status_code == 400
+
+
+@HUB_ENFORCED
+def test_unavailable_method_is_refused(auth_client, team):
+    store(team, **{**ACCOUNT_FIELDS, "click": None})
+    response = auth_client.get(
+        account_url(team) + "pay-link/", {"method": "click", "amount": "50000"}
+    )
+    assert response.status_code == 400
+
+
+@HUB
+def test_no_hub_account_while_local_billing_decides(auth_client, team):
+    # Money paid into the hub would unlock nothing yet, so no way to pay it is offered.
+    store(team, **ACCOUNT_FIELDS)
+    assert auth_client.get(account_url(team)).status_code == 404
+
+
+@HUB_ENFORCED
+def test_member_cannot_read_the_account(api_client, team):
+    from apps.users.models import User
+
+    member = User.objects.create_user(phone="+998901110011")
+    add_member_by_phone(team=team, phone=member.phone, role=Role.MEMBER, actor=team.created_by)
+    store(team, **ACCOUNT_FIELDS)
+    api_client.force_authenticate(member)
+    assert api_client.get(account_url(team)).status_code == 403

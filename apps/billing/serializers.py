@@ -227,3 +227,107 @@ class CancelSerializer(serializers.Serializer):
 class CheckoutRequestSerializer(serializers.Serializer):
     gateway = serializers.SlugField(required=False)
     return_url = serializers.URLField(required=False, allow_blank=True)
+
+
+# --- the vendor hub account (BILLING_SOURCE = "hub") ------------------------
+#
+# Amounts are integer minor units of UZS (tiyin), as everywhere else in this
+# API: the hub signs them that way, and nothing converts them on the way out.
+
+
+class HubPayLinkSerializer(serializers.Serializer):
+    periods = serializers.IntegerField(help_text="Whole periods of the plan this pays for.")
+    amount = serializers.IntegerField(help_text="Minor units (tiyin).")
+    url = serializers.URLField(help_text="The provider's page, payment ID and amount filled in.")
+
+
+class HubPayLinksSerializer(serializers.Serializer):
+    payme = HubPayLinkSerializer(many=True)
+    click = HubPayLinkSerializer(many=True)
+    atmos = HubPayLinkSerializer(many=True)
+
+
+class HubPlanSerializer(serializers.Serializer):
+    code = serializers.CharField()
+    name = serializers.CharField()
+    price = serializers.IntegerField(help_text="Minor units for one period.")
+    period_months = serializers.IntegerField()
+    monthly_price = serializers.IntegerField(help_text="Minor units a month, for comparing plans.")
+    seats = serializers.IntegerField(allow_null=True, help_text="Seat limit; null: no limit.")
+    modules = serializers.ListField(child=serializers.CharField())
+    current = serializers.BooleanField(help_text="The plan the team is on.")
+    switch_url = serializers.URLField(
+        allow_null=True,
+        help_text=(
+            "The hub's page to switch to this plan (upgrades at once, downgrades from the end "
+            "of the paid period). Null for anyone without billing.manage, and on the current "
+            "plan unless a downgrade is scheduled, when it calls that off."
+        ),
+    )
+
+
+class HubPendingPlanSerializer(serializers.Serializer):
+    code = serializers.CharField()
+    name = serializers.CharField()
+    starts = serializers.DateTimeField()
+
+
+class HubBilledToSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    inn = serializers.CharField(allow_blank=True)
+    phone = serializers.CharField(allow_blank=True)
+
+
+class HubHistoryRowSerializer(serializers.Serializer):
+    at = serializers.DateTimeField()
+    kind = serializers.ChoiceField(choices=["payment", "charge", "refund", "adjustment"])
+    source = serializers.CharField(help_text="payme, atmos, click, bank, cash or system.")
+    amount = serializers.IntegerField(
+        help_text="Signed minor units; negative took from the balance."
+    )
+    balance = serializers.IntegerField(help_text="Minor units right after this movement.")
+    note = serializers.CharField(allow_blank=True)
+    receipt_url = serializers.URLField(allow_null=True)
+
+
+class HubAccountSerializer(serializers.Serializer):
+    """The team's account at the vendor hub: what is on it and how to add to it."""
+
+    account_id = serializers.CharField(allow_null=True, help_text="Payment ID (CON-0001).")
+    currency = serializers.CharField()
+    balance = serializers.IntegerField(help_text="Minor units; negative is owed.")
+    balance_at = serializers.DateTimeField(help_text="When the hub last reported the balance.")
+    plan = serializers.CharField(allow_null=True)
+    plan_name = serializers.CharField(allow_null=True)
+    period_price = serializers.IntegerField(allow_null=True, help_text="One period, minor units.")
+    period_months = serializers.IntegerField(allow_null=True)
+    valid_until = serializers.DateTimeField(allow_null=True)
+    billed_to = HubBilledToSerializer(allow_null=True)
+    pay_links = HubPayLinksSerializer(
+        help_text="Whole-period top-ups per provider; empty when off."
+    )
+    topup_methods = serializers.ListField(
+        child=serializers.CharField(), help_text="Providers that take any amount via pay-link."
+    )
+    plans = HubPlanSerializer(many=True)
+    pending_plan = HubPendingPlanSerializer(allow_null=True)
+    support_url = serializers.URLField(allow_null=True)
+    invoice_url = serializers.URLField(
+        allow_null=True, help_text="The hub's PDF invoice for the next period, for bank transfer."
+    )
+    history = HubHistoryRowSerializer(many=True)
+
+
+class HubPayLinkQuerySerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=["payme", "click", "atmos"])
+    amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=1000,
+        max_value=10_000_000_000,
+        help_text="So'm, in major units; Payme refuses less than 1 000.",
+    )
+
+
+class HubPayUrlSerializer(serializers.Serializer):
+    url = serializers.URLField()
