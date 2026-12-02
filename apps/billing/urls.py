@@ -14,6 +14,8 @@ from django.urls import path
 from .views import (
     PlanViewSet,
     TeamEntitlementView,
+    TeamHubAccountView,
+    TeamHubPayLinkView,
     TeamInvoiceViewSet,
     TeamRenewView,
     TeamResumeView,
@@ -48,6 +50,8 @@ urlpatterns = [
         TeamEntitlementView.as_view(),
         name="entitlement",
     ),
+    path("teams/<uuid:team_pk>/hub/", TeamHubAccountView.as_view(), name="hub-account"),
+    path("teams/<uuid:team_pk>/hub/pay-link/", TeamHubPayLinkView.as_view(), name="hub-pay-link"),
     path("teams/<uuid:team_pk>/invoices/", invoice_list, name="invoice-list"),
     path("teams/<uuid:team_pk>/invoices/<uuid:pk>/", invoice_detail, name="invoice-detail"),
     path(

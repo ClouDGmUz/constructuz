@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import logging
 
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
-from rest_framework import status, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -35,11 +36,15 @@ from apps.teams.roles import BILLING_MANAGE, BILLING_VIEW, TEAM_VIEW
 
 from .gateways import GatewayError, UnknownGateway, WebhookAuthError, get_gateway
 from .models import Invoice, Plan
+from .money import Money
 from .serializers import (
     CancelSerializer,
     CheckoutRequestSerializer,
     CheckoutSerializer,
     EntitlementSerializer,
+    HubAccountSerializer,
+    HubPayLinkQuerySerializer,
+    HubPayUrlSerializer,
     InvoiceSerializer,
     InvoiceWithCheckoutSerializer,
     PlanSerializer,
@@ -282,6 +287,82 @@ class TeamEntitlementView(_TeamScoped):
     def get(self, request, team_pk=None):
         team = self.team_for(team_pk, TEAM_VIEW)
         return Response(EntitlementSerializer(entitlement(team)).data)
+
+
+_LANG = OpenApiParameter(
+    "lang", str, required=False, description="Payme page language: uz, ru or en. Default uz."
+)
+
+
+def _hub_licence_missing() -> Response:
+    return Response(
+        {
+            "error": {
+                "code": "no_hub_account",
+                "message": "This team has no vendor hub account yet.",
+                "details": {},
+            }
+        },
+        status=status.HTTP_404_NOT_FOUND,
+    )
+
+
+@extend_schema(tags=["billing"])
+class TeamHubAccountView(_TeamScoped):
+    """The team's account at the vendor hub: balance, top-ups, plans, history.
+
+    Only under ``BILLING_SOURCE = "hub"``. While local billing decides, money
+    paid into the hub would unlock nothing, so this answers 404 rather than
+    offer a way to pay that does not count.
+    """
+
+    @extend_schema(parameters=[_LANG], responses={200: HubAccountSerializer})
+    def get(self, request, team_pk=None):
+        team = self.team_for(team_pk, BILLING_VIEW)
+        if settings.BILLING_SOURCE != "hub":
+            return _hub_licence_missing()
+        from apps.teams.models import Membership
+        from apps.vendor.services import hub_account
+
+        membership = Membership.objects.get(team=team, user=request.user)
+        account = hub_account(
+            team,
+            can_switch=membership.can(BILLING_MANAGE),
+            language=request.query_params.get("lang", "uz"),
+        )
+        if account is None:
+            return _hub_licence_missing()
+        return Response(HubAccountSerializer(account).data)
+
+
+@extend_schema(tags=["billing"])
+class TeamHubPayLinkView(_TeamScoped):
+    """A top-up of any amount: the provider's page with payment ID and amount filled in."""
+
+    @extend_schema(
+        parameters=[HubPayLinkQuerySerializer, _LANG], responses={200: HubPayUrlSerializer}
+    )
+    def get(self, request, team_pk=None):
+        team = self.team_for(team_pk, BILLING_VIEW)
+        if settings.BILLING_SOURCE != "hub":
+            return _hub_licence_missing()
+        from apps.vendor.services import hub_pay_url, licence_payload
+
+        query = HubPayLinkQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        payload = licence_payload(team)
+        if payload is None:
+            return _hub_licence_missing()
+        tiyin = Money.from_major(query.validated_data["amount"], "UZS").amount
+        url = hub_pay_url(
+            payload,
+            query.validated_data["method"],
+            tiyin,
+            language=request.query_params.get("lang", "uz"),
+        )
+        if url is None:
+            raise serializers.ValidationError({"method": ["This payment method is not available."]})
+        return Response({"url": url})
 
 
 @extend_schema(tags=["billing"])
